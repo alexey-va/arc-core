@@ -40,6 +40,42 @@ class LifecycleTaskScopeTest : FreeSpec({
         scheduler.timerCount() shouldBe 0
     }
 
+    "a timer cancelling itself releases its entry while the scope stays active" {
+        val scheduler = TestTaskScheduler()
+        val scope = LifecycleTaskScope(scheduler)
+        var calls = 0
+        lateinit var timer: ScheduledTask
+        timer = checkNotNull(scope.runTimer(1, 1) {
+            calls++
+            timer.cancel()
+        })
+        val other = checkNotNull(scope.runTimer(5, 5) {})
+
+        scheduler.tick()
+        timer.isCancelled shouldBe true
+        scope.trackedTaskCount() shouldBe 1
+        scheduler.tick(2)
+        calls shouldBe 1
+        other.isCancelled shouldBe false
+        scope.close()
+        other.isCancelled shouldBe true
+    }
+
+    "cancelling delayed work releases its entry even when dispatch was already queued" {
+        lateinit var dispatched: Runnable
+        val scheduler = TestTaskScheduler { dispatched = it }
+        val scope = LifecycleTaskScope(scheduler)
+        var calls = 0
+        val task = checkNotNull(scope.runLaterAsync(3) { calls++ })
+
+        scheduler.tick(3)
+        task.cancel()
+        task.isCancelled shouldBe true
+        scope.trackedTaskCount() shouldBe 0
+        dispatched.run()
+        calls shouldBe 0
+    }
+
     "completion callbacks are dropped after invalidation" {
         val scheduler = TestTaskScheduler()
         val scope = LifecycleTaskScope(scheduler)
@@ -126,6 +162,21 @@ class LifecycleTaskScopeTest : FreeSpec({
         scope.runLater(1) {} shouldBe null
         handle.isCancelled shouldBe true
         scope.trackedCount() shouldBe 0
+    }
+
+    "an inline native promise closed before handle attachment keeps its outcome" {
+        val handle = RecordingTask()
+        val scheduler = object : TaskScheduler by NoOpTaskScheduler() {
+            override fun runSync(task: Runnable): ScheduledTask {
+                task.run()
+                return handle
+            }
+        }
+        val scope = LifecycleTaskScope(scheduler)
+
+        scope.callSync { scope.close(); 42 }.join() shouldBe 42
+        handle.isCancelled shouldBe false
+        scope.trackedTaskCount() shouldBe 0
     }
 
     "close is idempotent and terminal" {

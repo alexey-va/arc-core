@@ -7,7 +7,8 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CancellationException
 
 /**
- * Owns scheduled callbacks for one reloadable runtime epoch.
+ * Owns scheduled callbacks for one reloadable runtime epoch. Cancelling a
+ * returned handle releases its callback from the scope and prevents new runs.
  *
  * [restart] invalidates the previous epoch before cancelling its handles. A
  * callback that races with reload therefore observes a stale [Token] and does
@@ -23,14 +24,25 @@ class LifecycleTaskScope(
         internal val generation: Long,
     )
 
-    private class Entry(
-        val token: Token,
+    private inner class Entry(
         val repeating: Boolean,
         val promise: CompletableFuture<*>? = null,
-    ) {
+    ) : ScheduledTask {
         var started = false
         @Volatile
-        var handle: ScheduledTask? = null
+        lateinit var handle: ScheduledTask
+
+        override val id: Int get() = handle.id
+        override val isCancelled: Boolean get() = handle.isCancelled
+
+        override fun cancel() {
+            handle.cancel()
+            synchronized(monitor) { tracked.remove(this) }
+        }
+
+        fun cancelIfAttached() {
+            if (::handle.isInitialized) handle.cancel()
+        }
     }
 
     private val monitor = Any()
@@ -152,7 +164,7 @@ class LifecycleTaskScope(
         task: () -> Unit,
         promise: CompletableFuture<*>? = null,
     ): ScheduledTask? {
-        val entry = Entry(token, repeating, promise)
+        val entry = Entry(repeating, promise)
         synchronized(monitor) {
             if (!isCurrentLocked(token)) return null
             tracked += entry
@@ -160,7 +172,10 @@ class LifecycleTaskScope(
         val runnable = Runnable {
             try {
                 val claimed = synchronized(monitor) {
-                    if (isCurrentLocked(token)) { entry.started = true; true } else false
+                    if (isCurrentLocked(token) && entry in tracked) {
+                        entry.started = true
+                        true
+                    } else false
                 }
                 if (claimed) task()
                 else promise?.completeExceptionally(CancellationException("Lifecycle task is no longer current"))
@@ -174,11 +189,15 @@ class LifecycleTaskScope(
             synchronized(monitor) { tracked.remove(entry) }
             throw failure
         }
-        entry.handle = handle
-        val cancelledBeforeAttach = synchronized(monitor) { entry !in tracked || !isCurrentLocked(token) }
-        val runningPromise = synchronized(monitor) { promise != null && entry.started }
-        if (cancelledBeforeAttach && !runningPromise) handle.cancel()
-        return handle.takeUnless { cancelledBeforeAttach && !runningPromise }
+        synchronized(monitor) {
+            if (isCurrentLocked(token) && entry in tracked) {
+                entry.handle = handle
+                return entry
+            }
+            if (promise != null && entry.started) return handle
+        }
+        handle.cancel()
+        return null
     }
 
     private fun cancelTracked(
@@ -194,7 +213,7 @@ class LifecycleTaskScope(
         var firstFailure: RuntimeException? = null
         cancelled.forEach { entry ->
             try {
-                if (entry.promise == null || !entry.started) entry.handle?.cancel()
+                if (entry.promise == null || !entry.started) entry.cancelIfAttached()
             } catch (failure: RuntimeException) {
                 val previous = firstFailure
                 if (previous == null) firstFailure = failure else previous.addSuppressed(failure)
