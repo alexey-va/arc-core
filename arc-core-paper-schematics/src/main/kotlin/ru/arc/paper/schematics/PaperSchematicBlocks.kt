@@ -64,7 +64,7 @@ internal class PaperSchematicBlocks {
  * Paper's public structure reader cannot combine an old NBT payload with a current palette:
  * pre-flattening conversion would interpret the current block name as legacy numeric data.
  * Upgrade only TILE_ENTITY data, then load it into an owned current native state. Both operations
- * are verified on Paper/Purpur 1.21.11; no native object leaves this main-thread boundary.
+ * are verified on Paper/Purpur 1.21.11 and Paper 26.3; no native object leaves this main-thread boundary.
  */
 internal object NativeBlockEntityNbt {
     private val resolved by lazy { runCatching {
@@ -108,32 +108,31 @@ internal object NativeBlockEntityNbt {
 }
 
 /**
- * Paper 1.21.11 has no public API for native shape calculation without recursive physics.
+ * Paper has no public API for native shape calculation without recursive physics on the supported versions.
  * This isolated Mojang-mapped seam computes a state only; public setBlockData performs the write.
  * Bind once, fail before paste on another version/signature, never guess an alternative method.
  */
 internal object NativeShapeRepair {
     private val resolved by lazy { runCatching {
-        requireNativeSchematicVersion(Bukkit.getMinecraftVersion())
-        Binding()
+        Binding(requireNativeSchematicVersion(Bukkit.getMinecraftVersion()))
     } }
 
     fun binding(): Binding = resolved.getOrElse {
         failure(ArcSchematicFailure.UNSUPPORTED_FORMAT, "Native schematic connection repair is unavailable for this Paper runtime")
     }
 
-    internal class Binding {
+    internal class Binding(version: NativeSchematicVersion) {
         private val craftBlock = Class.forName("org.bukkit.craftbukkit.block.CraftBlock")
         private val nativeState = Class.forName("net.minecraft.world.level.block.state.BlockState")
         private val nativeLevel = Class.forName("net.minecraft.world.level.LevelAccessor")
         private val nativePosition = Class.forName("net.minecraft.core.BlockPos")
-        private val getState: Method = craftBlock.getMethod("getNMS")
-        private val getLevel: Method = craftBlock.getMethod("getHandle")
+        private val getState: Method = craftBlock.getMethod(version.blockStateMethod)
+        private val getLevel: Method = craftBlock.getMethod(version.levelMethod)
         private val getPosition: Method = craftBlock.getMethod("getPosition")
         private val update: Method = Class.forName("net.minecraft.world.level.block.Block")
             .getMethod("updateFromNeighbourShapes", nativeState, nativeLevel, nativePosition)
         private val toData: Method = Class.forName("org.bukkit.craftbukkit.block.data.CraftBlockData")
-            .getMethod("fromData", nativeState)
+            .getMethod(version.blockDataMethod, nativeState)
 
         fun updated(block: Block): BlockData {
             check(Bukkit.isPrimaryThread())
@@ -142,7 +141,17 @@ internal object NativeShapeRepair {
     }
 }
 
-internal fun requireNativeSchematicVersion(version: String) {
-    if (version != "1.21.11") failure(ArcSchematicFailure.UNSUPPORTED_FORMAT,
-        "Native schematic NBT and connection repair support Paper 1.21.11; this runtime requires compatibility verification")
+internal enum class NativeSchematicVersion(
+    val minecraftVersion: String,
+    val blockStateMethod: String,
+    val levelMethod: String,
+    val blockDataMethod: String,
+) {
+    PAPER_1_21_11("1.21.11", "getNMS", "getHandle", "fromData"),
+    PAPER_26_3("26.3", "getBlockState", "getLevel", "createData"),
 }
+
+internal fun requireNativeSchematicVersion(version: String): NativeSchematicVersion =
+    NativeSchematicVersion.entries.firstOrNull { it.minecraftVersion == version }
+        ?: failure(ArcSchematicFailure.UNSUPPORTED_FORMAT,
+            "Native schematic NBT and connection repair support Paper 1.21.11 and 26.3; this runtime requires compatibility verification")

@@ -143,7 +143,7 @@ class PacketPlayerNpc internal constructor(
         teleport(location)
         pose = PacketNpcPose.STANDING
         bed = null
-        if (seat == null) seat = PacketNpcSeat(owner.nextEntityId(), UUID.randomUUID())
+        if (seat == null) seat = PacketNpcSeat(owner.nextEntityId(world), UUID.randomUUID())
         isSeated = true
     }
 

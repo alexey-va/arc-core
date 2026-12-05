@@ -9,12 +9,13 @@ import com.github.retrooper.packetevents.protocol.packettype.PacketType
 import com.github.retrooper.packetevents.protocol.player.InteractionHand
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientInteractEntity
 import io.github.retrooper.packetevents.util.SpigotConversionUtil
-import org.bukkit.Bukkit
+import org.bukkit.World
 import org.bukkit.entity.Player
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.Plugin
 import ru.arc.paper.display.PacketDisplayChannelBackend
 import ru.arc.paper.display.PacketEventsChannelBackend
+import ru.arc.paper.packet.nextPacketEntityId
 import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.CancellationException
@@ -67,8 +68,7 @@ internal class PacketNpcTransport(
 
     init { api.eventManager.registerListener(listener) }
 
-    @Suppress("DEPRECATION")
-    fun nextEntityId(): Int = Bukkit.getUnsafe().nextEntityId()
+    fun nextEntityId(world: World): Int = nextPacketEntityId(world)
     fun itemSnapshot(item: ItemStack) = SpigotConversionUtil.fromBukkitItemStack(item).copy()
 
     fun connection(player: Player): PacketNpcConnection? {

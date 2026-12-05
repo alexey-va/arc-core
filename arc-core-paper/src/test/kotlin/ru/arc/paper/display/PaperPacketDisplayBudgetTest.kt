@@ -5,6 +5,7 @@ import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.shouldBe
 import net.kyori.adventure.text.Component
 import org.bukkit.Location
+import org.bukkit.World
 import org.bukkit.block.data.BlockData
 import org.bukkit.entity.Player
 import org.bukkit.inventory.ItemStack
@@ -528,7 +529,7 @@ private class BudgetTransport : PacketDisplayTransport, PacketDisplayConnection 
     override val isDrained: Boolean get() = drained
     override fun blockStateId(block: BlockData): Int = error("Not used")
     override fun itemSnapshot(item: ItemStack): PacketItemStack = error("Not used")
-    override fun nextEntityId() = ++next
+    override fun nextEntityId(world: World) = ++next
     override fun connection(player: Player): PacketDisplayConnection = this
     override fun forget(player: Player) = Unit
     override fun close() { closed = true }

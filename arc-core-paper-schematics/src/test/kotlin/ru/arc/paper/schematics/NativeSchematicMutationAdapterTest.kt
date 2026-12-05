@@ -8,9 +8,10 @@ import ru.arc.paper.api.ArcSchematicFailure
 import ru.arc.paper.api.ArcSchematicPoint
 
 class NativeSchematicMutationAdapterTest : FreeSpec({
-    "native NBT and repair are explicit about the verified Paper version" {
-        requireNativeSchematicVersion("1.21.11")
-        for (version in listOf("1.21.10", "26.1", "")) {
+    "native NBT and repair bind only to verified Paper versions" {
+        requireNativeSchematicVersion("1.21.11") shouldBe NativeSchematicVersion.PAPER_1_21_11
+        requireNativeSchematicVersion("26.3") shouldBe NativeSchematicVersion.PAPER_26_3
+        for (version in listOf("1.21.10", "26.1", "26.3.1", "26.4", "")) {
             shouldThrow<ArcSchematicException> { requireNativeSchematicVersion(version) }
                 .reason shouldBe ArcSchematicFailure.UNSUPPORTED_FORMAT
         }

@@ -132,18 +132,15 @@ class PaperPacketDisplays internal constructor(
     }
 
     fun spawnBlock(location: Location, block: BlockData): PacketBlockDisplay {
-        checkSpawn(location)
-        return PacketBlockDisplay(this, transport.nextEntityId(), location, block).also { handles[it.entityId] = it; sceneChanged() }
+        return PacketBlockDisplay(this, nextEntityId(location), location, block).also { handles[it.entityId] = it; sceneChanged() }
     }
 
     fun spawnItem(location: Location, item: ItemStack): PacketItemDisplay {
-        checkSpawn(location)
-        return PacketItemDisplay(this, transport.nextEntityId(), location, item).also { handles[it.entityId] = it; sceneChanged() }
+        return PacketItemDisplay(this, nextEntityId(location), location, item).also { handles[it.entityId] = it; sceneChanged() }
     }
 
     fun spawnText(location: Location, text: Component): PacketTextDisplay {
-        checkSpawn(location)
-        return PacketTextDisplay(this, transport.nextEntityId(), location, text).also { handles[it.entityId] = it; sceneChanged() }
+        return PacketTextDisplay(this, nextEntityId(location), location, text).also { handles[it.entityId] = it; sceneChanged() }
     }
 
     /** Creates a scene gate; configure it before the first frame and close it with the scene. */
@@ -162,10 +159,10 @@ class PaperPacketDisplays internal constructor(
     internal fun remove(participant: PacketDisplayCaptureParticipant) { checkThread(); captureParticipants.remove(participant) }
     internal fun captureFailure(failure: Exception) { plugin.logger.log(java.util.logging.Level.WARNING, "Spatial scene refresh failed", failure) }
 
-    private fun checkSpawn(location: Location) {
+    private fun nextEntityId(location: Location): Int {
         checkThread()
         check(!closed) { "Packet display owner is closed" }
-        requireNotNull(location.world) { "A packet display must belong to a world" }
+        return transport.nextEntityId(requireNotNull(location.world) { "A packet display must belong to a world" })
     }
 
     /** Starts one coalesced sweep. Completion includes off-thread frame admission, not delivery. */

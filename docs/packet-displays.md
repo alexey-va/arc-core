@@ -199,8 +199,9 @@ respawn, world changes and new/failed connections replay the current scene. A
 queued drain that reaches a closed channel quietly invalidates that attachment;
 a replacement channel receives a fresh replay.
 Cleanup is ordered before replacement spawns and remains eligible after a failed
-batch. Entity IDs use Paper's `UnsafeValues.nextEntityId()` global allocator directly,
-without entity construction or per-ID reflection.
+batch. Displays, player NPCs and their seats use Paper's native entity ID allocator.
+Paper 26.3 checks the spawn world's live IDs. Paper 1.21.11 uses the global
+zero-argument allocator. Core resolves the server's signature once.
 
 For a shared scene gate (for example, a game's cached room line of sight), create
 `displays.createAudienceGroup { viewer -> policyAllows(viewer) }` and assign the

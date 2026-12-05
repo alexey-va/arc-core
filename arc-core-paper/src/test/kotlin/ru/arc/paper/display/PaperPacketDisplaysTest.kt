@@ -13,6 +13,7 @@ import net.kyori.adventure.text.Component
 import org.bukkit.Location
 import org.bukkit.Color
 import org.bukkit.Material
+import org.bukkit.World
 import org.bukkit.block.data.BlockData
 import org.bukkit.entity.Display
 import org.bukkit.entity.ItemDisplay
@@ -141,8 +142,14 @@ class PaperPacketDisplaysTest : FreeSpec({
             MockBukkitTestRuntime.open().use { paper ->
                 val plugin = paper.loadPlugin<TestPaperPlugin>()
                 val world = paper.addSimpleWorld("content-cache")
+                val itemWorld = paper.addSimpleWorld("item-world")
                 val transport = object : PacketDisplayTransport by RecordingTransport() {
+                    val allocations = mutableListOf<World>()
                     var itemCaptures = 0
+                    override fun nextEntityId(world: World): Int {
+                        allocations += world
+                        return allocations.size
+                    }
                     override fun blockStateId(block: BlockData) = block.material.ordinal
                     override fun itemSnapshot(item: ItemStack): com.github.retrooper.packetevents.protocol.item.ItemStack {
                         itemCaptures++
@@ -165,7 +172,7 @@ class PaperPacketDisplaysTest : FreeSpec({
                     requireNotNull(block.frame()).metadata.content shouldBe PacketDisplayContent.Block(Material.DIRT.ordinal)
                     first.metadata.content shouldBe PacketDisplayContent.Block(Material.STONE.ordinal)
 
-                    val item = displays.spawnItem(location, ItemStack(Material.DIAMOND))
+                    val item = displays.spawnItem(Location(itemWorld, 1.0, 64.0, 1.0), ItemStack(Material.DIAMOND))
                     val before = requireNotNull(item.frame())
                     item.itemStack = ItemStack(Material.DIAMOND)
                     (item.frame() === before) shouldBe true
@@ -176,6 +183,8 @@ class PaperPacketDisplaysTest : FreeSpec({
                     item.itemDisplayTransform = ItemDisplay.ItemDisplayTransform.GROUND
                     (requireNotNull(item.frame()).metadata.content as PacketDisplayContent.Item).transform shouldBe
                         ItemDisplay.ItemDisplayTransform.GROUND.ordinal.toByte()
+                    displays.spawnText(location, Component.empty())
+                    transport.allocations shouldBe listOf(world, itemWorld, world)
                 }
             }
         } finally { PacketEvents.setAPI(previousApi) }
@@ -823,7 +832,7 @@ private class RecordingTransport : PacketDisplayTransport {
     fun forPlayer(player: Player) = connections.getValue(player.uniqueId)
     override fun blockStateId(blockData: BlockData) = error("Not used in text-only platform tests")
     override fun itemSnapshot(item: ItemStack): com.github.retrooper.packetevents.protocol.item.ItemStack = error("Not used")
-    override fun nextEntityId() = next++
+    override fun nextEntityId(world: World) = next++
     override fun connection(player: Player) = connections.getOrPut(player.uniqueId, ::RecordingConnection)
     override fun forget(player: Player) { connections.remove(player.uniqueId) }
     override fun close() { closed = true }

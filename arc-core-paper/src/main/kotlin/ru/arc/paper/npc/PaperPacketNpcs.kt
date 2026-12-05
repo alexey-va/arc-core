@@ -6,6 +6,7 @@ import io.papermc.paper.event.packet.PlayerChunkUnloadEvent
 import org.bukkit.Bukkit
 import org.bukkit.FluidCollisionMode
 import org.bukkit.Location
+import org.bukkit.World
 import org.bukkit.attribute.Attribute
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
@@ -91,10 +92,10 @@ class PaperPacketNpcs internal constructor(
 
     fun spawnPlayer(location: Location, profile: PacketNpcProfile): PacketPlayerNpc {
         checkThread(); check(!closed) { "Packet NPC owner is closed" }
-        requireNotNull(location.world)
+        val world = requireNotNull(location.world)
         require(listOf(location.x, location.y, location.z).all(Double::isFinite))
         require(handles.values.none { it.uniqueId == profile.uuid || it.profile.name == profile.name }) { "NPC profile UUID and name must be unique within their owner" }
-        val actor = PacketPlayerNpc(this, transport.nextEntityId(), profile, location)
+        val actor = PacketPlayerNpc(this, nextEntityId(world), profile, location)
         handles[actor.entityId] = actor
         transport.ownedIds.add(actor.entityId)
         return actor
@@ -131,7 +132,7 @@ class PaperPacketNpcs internal constructor(
     }
 
     internal fun checkThread() = audience.checkThread()
-    internal fun nextEntityId(): Int = transport.nextEntityId()
+    internal fun nextEntityId(world: World): Int = transport.nextEntityId(world)
     internal fun itemSnapshot(item: ItemStack) = transport.itemSnapshot(item)
     internal fun lease(viewerId: UUID, entityId: Int): PacketNpcLease? = viewers[viewerId]?.connection?.lease(entityId)
     internal fun remove(actor: PacketPlayerNpc) {

@@ -23,7 +23,7 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEn
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityTeleport
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnEntity
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSetPassengers
-import org.bukkit.Bukkit
+import org.bukkit.World
 import org.bukkit.block.data.BlockData
 import org.bukkit.entity.Player
 import org.bukkit.inventory.ItemStack
@@ -32,6 +32,7 @@ import ru.arc.paper.api.ArcDisplayPassengerOwner
 import ru.arc.paper.api.ArcDisplayPassengerService
 import ru.arc.paper.api.VisualPacketAdmission
 import ru.arc.paper.packet.PaperVisualPackets
+import ru.arc.paper.packet.nextPacketEntityId
 import java.lang.ref.WeakReference
 import java.util.Optional
 import java.util.UUID
@@ -54,7 +55,7 @@ import java.util.logging.Logger
 internal interface PacketDisplayTransport : AutoCloseable {
     fun blockStateId(block: BlockData): Int
     fun itemSnapshot(item: ItemStack): PacketItemStack
-    fun nextEntityId(): Int
+    fun nextEntityId(world: World): Int
     fun connection(player: Player): PacketDisplayConnection?
     fun forget(player: Player)
 }
@@ -178,8 +179,7 @@ internal class PacketEventsDisplayTransport(
     override fun itemSnapshot(item: ItemStack): PacketItemStack =
         SpigotConversionUtil.fromBukkitItemStack(item).copy()
 
-    @Suppress("DEPRECATION")
-    override fun nextEntityId(): Int = Bukkit.getUnsafe().nextEntityId()
+    override fun nextEntityId(world: World): Int = nextPacketEntityId(world)
 
     override fun connection(player: Player): PacketDisplayConnection? {
         val api = PacketEvents.getAPI() ?: return null

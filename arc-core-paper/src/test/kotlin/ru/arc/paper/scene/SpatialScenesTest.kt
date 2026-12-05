@@ -578,7 +578,7 @@ private class SceneTransport : PacketDisplayTransport {
     var itemConversions = 0
     var next = 100
     var closed = false
-    override fun nextEntityId() = next++
+    override fun nextEntityId(world: World) = next++
     override fun connection(player: Player) = connections.getOrPut(player.uniqueId) { SceneConnection() }
     override fun forget(player: Player) = Unit
     override fun blockStateId(block: BlockData) = 1

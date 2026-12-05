@@ -12,6 +12,7 @@ import io.kotest.matchers.shouldBe
 import net.kyori.adventure.bossbar.BossBar
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.title.Title
+import org.bukkit.World
 import org.bukkit.block.data.BlockData
 import org.bukkit.entity.Player
 import org.bukkit.entity.Display
@@ -263,7 +264,7 @@ private class RecordingTransport : PacketDisplayTransport {
 
     override fun blockStateId(blockData: BlockData): Int = error("Inspection tests use text displays only")
     override fun itemSnapshot(item: ItemStack): PacketItemStack = error("Inspection tests use text displays only")
-    override fun nextEntityId(): Int = nextId++
+    override fun nextEntityId(world: World): Int = nextId++
     override fun connection(player: Player): PacketDisplayConnection =
         connections.getOrPut(player.uniqueId) { RecordingConnection() }
     override fun forget(player: Player) { connections.remove(player.uniqueId) }

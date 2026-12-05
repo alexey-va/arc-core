@@ -263,6 +263,22 @@ class PaperPacketNpcsTest : FreeSpec({
         }
     }
 
+    "the actor and its first seat allocate in their respective spawn worlds" {
+        MockBukkitTestRuntime.open().use {
+            NpcFixture().use { f ->
+                val actor = f.spawn()
+                val destination = mockk<World> { every { uid } returns UUID.randomUUID() }
+                val feet = Location(destination, 0.0, 64.0, 0.0)
+                actor.teleport(feet)
+                actor.sit(feet)
+                actor.stand()
+                actor.sit(feet)
+                verify(exactly = 1) { f.transport.nextEntityId(f.world) }
+                verify(exactly = 1) { f.transport.nextEntityId(destination) }
+            }
+        }
+    }
+
     "a seated handle preserves feet input and ends its mount on movement pose world change and removal" {
         MockBukkitTestRuntime.open().use {
             NpcFixture().use { f ->
@@ -397,7 +413,7 @@ private class NpcFixture(observations: ArcSceneObservationService? = null) : Aut
         val ownedIds = mutableSetOf<Int>()
         every { transport.ownedIds } returns ownedIds
         var nextId = 1
-        every { transport.nextEntityId() } answers { nextId++ }
+        every { transport.nextEntityId(any()) } answers { nextId++ }
         every { transport.connection(player) } answers { connection }
         viewer = PacketDisplayViewer(player, playerId, worldId, 900, emptySet(), 0.0, 64.0, -2.0, setOf(0L), height = 1.8)
         audience.values = listOf(viewer)

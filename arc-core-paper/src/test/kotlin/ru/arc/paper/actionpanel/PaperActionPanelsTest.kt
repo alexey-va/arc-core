@@ -761,7 +761,7 @@ private class PanelTransport : PacketDisplayTransport {
     var closed = false
     var next = 100
     val connection = PanelConnection()
-    override fun nextEntityId() = next++
+    override fun nextEntityId(world: World) = next++
     override fun connection(player: Player) = connection
     override fun forget(player: Player) = Unit
     override fun blockStateId(block: BlockData): Int = error("Text-only test")

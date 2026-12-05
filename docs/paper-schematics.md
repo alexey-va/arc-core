@@ -210,14 +210,14 @@ with a pre-flattening DataVersion. Cached defaults stay empty; a schematic
 container without NBT clears stale target contents.
 
 NBT binding uses a small reflective boundary verified on Mojang-mapped
-Paper/Purpur 1.21.11. The version and complete signatures are checked before any
+Paper/Purpur 1.21.11 and Paper 26.3. The version and complete signatures are checked before any
 write in a paste that contains block-entity NBT. Another runtime fails explicitly
 before even ordinary cells of that paste are written. Native payload parsing,
 conversion and loading are charged to that cell's existing write budget.
 
 Connection repair needs the exact native `Block.updateFromNeighbourShapes`
 calculation, which Paper does not expose publicly. One isolated reflective
-binding supports the verified Mojang-mapped Paper/Purpur 1.21.11 signatures.
+binding supports the verified Mojang-mapped Paper/Purpur 1.21.11 and Paper 26.3 signatures.
 The binding is resolved once and checked before the first repaired paste
 write. Another Minecraft version or missing signature fails explicitly;
 ordinary paste without repair does not require the repair binding. This calculation
