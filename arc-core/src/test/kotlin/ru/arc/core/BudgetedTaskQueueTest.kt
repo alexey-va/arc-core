@@ -2,8 +2,111 @@ package ru.arc.core
 
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 class BudgetedTaskQueueTest : FunSpec({
+    test("a pending future yields its budget to ready work and resumes on the owner after a worker completion") {
+        val scheduler = TestTaskScheduler()
+        val scope = LifecycleTaskScope(scheduler)
+        val queue = BudgetedTaskQueue(scope, maximumSteps = 3, nanoTime = { 0 })
+        val gate = CompletableFuture<Unit>()
+        val owner = Thread.currentThread()
+        var steps = 0
+        val waiting = queue.submit({ true }) {
+            check(Thread.currentThread() === owner)
+            steps++
+            queue.await(gate)
+        }
+        var ready = 0
+        queue.submit({ true }) { ++ready == 4 }
+        scheduler.tick()
+        steps shouldBe 1
+        ready shouldBe 2
+        scheduler.tick(10)
+        steps shouldBe 1
+        ready shouldBe 4
+        scheduler.pendingCount() shouldBe 0
+        CompletableFuture.runAsync { gate.complete(Unit) }.get(5, TimeUnit.SECONDS)
+        steps shouldBe 1
+        scheduler.tick(2)
+        waiting.get(1, TimeUnit.SECONDS) shouldBe Unit
+        steps shouldBe 2
+        scheduler.pendingCount() shouldBe 0
+        queue.close()
+        scope.close()
+    }
+
+    test("failed waits spend the budget in order and stale context wins before the load failure") {
+        val scheduler = TestTaskScheduler()
+        val scope = LifecycleTaskScope(scheduler)
+        val queue = BudgetedTaskQueue(scope, maximumSteps = 1, nanoTime = { 0 })
+        val staleGate = CompletableFuture<Unit>()
+        val failedGate = CompletableFuture<Unit>()
+        val cancelledGate = CompletableFuture<Unit>()
+        val closedGate = CompletableFuture<Unit>()
+        var current = true
+        var mutations = 0
+        var failedSteps = 0
+        val stale = queue.submit({ current }) {
+            if (!queue.await(staleGate)) return@submit false
+            mutations++
+            true
+        }
+        val failed = queue.submit({ true }) { failedSteps++; queue.await(failedGate) }
+        val cancelled = queue.submit({ true }) { queue.await(cancelledGate) }
+        val closed = queue.submit({ true }) { queue.await(closedGate) }
+        scheduler.tick(4)
+        current = false
+        val failure = IllegalStateException("chunk load failed")
+        staleGate.completeExceptionally(failure)
+        failedGate.completeExceptionally(failure)
+        stale.isDone shouldBe false
+        failed.isDone shouldBe false
+        cancelled.cancel(false) shouldBe true
+        cancelledGate.numberOfDependents shouldBe 0
+        cancelledGate.isDone shouldBe false
+        scheduler.tick()
+        stale.isCancelled shouldBe true
+        failed.isDone shouldBe false
+        scheduler.tick()
+        failed.handle { _, cause -> cause }.get(1, TimeUnit.SECONDS) shouldBe failure
+        failedSteps shouldBe 1
+        queue.close()
+        closed.isCancelled shouldBe true
+        closedGate.numberOfDependents shouldBe 0
+        closedGate.isDone shouldBe false
+        closedGate.complete(Unit)
+        scheduler.pendingCount() shouldBe 0
+        mutations shouldBe 0
+        scope.close()
+    }
+
+    test("a ready future and a completion racing with parking spend only the current tick allowance") {
+        val scheduler = TestTaskScheduler()
+        val scope = LifecycleTaskScope(scheduler)
+        val queue = BudgetedTaskQueue(scope, maximumSteps = 2, nanoTime = { 0 })
+        val gate = CompletableFuture<Unit>()
+        val ready = queue.submit({ true }) { queue.await(CompletableFuture.completedFuture(Unit)) }
+        var steps = 0
+        val raced = queue.submit({ true }) {
+            steps++
+            queue.await(gate).also { gate.complete(Unit) }
+        }
+        var tick = 0L
+        queue.drainAvailable { tick }
+        ready.isDone shouldBe true
+        steps shouldBe 1
+        queue.drainAvailable { tick }
+        raced.isDone shouldBe false
+        tick++
+        scheduler.tick()
+        raced.get(1, TimeUnit.SECONDS) shouldBe Unit
+        steps shouldBe 2
+        queue.close()
+        scope.close()
+    }
+
     test("explicit pumps and scheduled callbacks share one allowance for the authoritative tick") {
         val scheduler = TestTaskScheduler()
         val scope = LifecycleTaskScope(scheduler)

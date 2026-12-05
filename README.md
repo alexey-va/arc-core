@@ -172,9 +172,10 @@ Tests: `Tasks.withScheduler(TestTaskScheduler()) { ... }`
 
 New ARC, ProxyARC, and sibling-plugin code must consult
 [`docs/shared-primitives.md`](docs/shared-primitives.md) before introducing a
-local infrastructure helper. The index documents the stable APIs and the
-security/order invariants that a caller still owns. Feature-specific gameplay,
-GUI composition, and persistence schemas remain in their plugin.
+local infrastructure helper. Search by behavior, including waiting for chunk
+loads in the tick budget, capturing loaded terrain, validating several reload
+files together, and acknowledging arrival on another backend. Feature-specific
+gameplay, GUI composition, and persistence schemas remain in their plugin.
 
 Every new sibling repository also starts with `arc-core-consumer.toml` and the
 pinned central verifier. Run it locally with:

@@ -3,6 +3,8 @@ package ru.arc.core
 import java.util.ArrayDeque
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.function.LongSupplier
 
 /**
@@ -32,6 +34,9 @@ class BudgetedTaskQueue @JvmOverloads constructor(
     )
 
     private val pending = ArrayDeque<Work>(maximumPending)
+    private val ownerThread = Thread.currentThread()
+    private val parked = ConcurrentHashMap.newKeySet<CompletableFuture<Unit>>()
+    private var waitingFor: CompletableFuture<*>? = null
     private var scheduled = false
     private var closed = false
     private var executing = false
@@ -51,6 +56,28 @@ class BudgetedTaskQueue @JvmOverloads constructor(
         pending.addLast(Work(isCurrent, step, result))
         schedule()
         return result
+    }
+
+    /**
+     * Within a native step, return false from the step when this returns false. The queue
+     * parks it until [future] completes, then rechecks its context and resumes in budget.
+     * An already successful future passes immediately; a failed future fails the work.
+     * Cancel the submitted work to revoke its context while parked. Cancellation and
+     * queue close detach the continuation even when the source never completes.
+     */
+    fun await(future: CompletableFuture<*>): Boolean {
+        check(executing && Thread.currentThread() === ownerThread) { "await requires an executing native step" }
+        if (future.isDone) {
+            try {
+                future.join()
+            } catch (failure: CompletionException) {
+                throw failure.cause ?: failure
+            }
+            return true
+        }
+        check(waitingFor == null) { "A native step can wait for only one future" }
+        waitingFor = future
+        return false
     }
 
     /**
@@ -117,13 +144,15 @@ class BudgetedTaskQueue @JvmOverloads constructor(
                 } else if (work.step()) {
                     work.result.complete(Unit)
                 } else if (!closed && !work.result.isDone) {
-                    pending.addLast(work)
+                    val future = waitingFor
+                    if (future == null) pending.addLast(work) else park(work, future)
                 } else if (!work.result.isDone) {
                     work.result.completeExceptionally(CancellationException("Native work queue is closed"))
                 }
             } catch (failure: Throwable) {
                 work.result.completeExceptionally(failure)
             } finally {
+                waitingFor = null
                 executing = false
             }
         }
@@ -131,8 +160,41 @@ class BudgetedTaskQueue @JvmOverloads constructor(
         schedule()
     }
 
+    private fun park(work: Work, future: CompletableFuture<*>) {
+        val result = work.result
+        parked.add(result)
+        // anyOf detaches from its other input when either completes, including cancellation
+        // of a request whose upstream future never completes.
+        CompletableFuture.anyOf(result, future).whenComplete { _, failure ->
+            if (result.isDone) {
+                parked.remove(result)
+            } else if (Thread.currentThread() === ownerThread) {
+                resume(work, failure)
+            } else {
+                scope.callSync { resume(work, failure) }.whenComplete { _, dispatchFailure ->
+                    if (dispatchFailure != null) {
+                        parked.remove(result)
+                        result.completeExceptionally(dispatchFailure)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resume(work: Work, failure: Throwable?) {
+        if (!parked.remove(work.result) || work.result.isDone) return
+        val next = if (failure == null) work else {
+            val cause = (failure as? CompletionException)?.cause ?: failure
+            work.copy(step = { throw cause })
+        }
+        pending.addLast(next)
+        if (!executing) schedule()
+    }
+
     private fun failAll(failure: Throwable) {
         while (pending.isNotEmpty()) pending.removeFirst().result.completeExceptionally(failure)
+        parked.forEach { it.completeExceptionally(failure) }
+        parked.clear()
     }
 
     override fun close() {

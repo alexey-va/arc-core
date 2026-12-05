@@ -33,6 +33,18 @@ class RecentMessageDeduplicatorTest : FreeSpec({
         guard.size() shouldBe 1
     }
 
+    "an older clock reading can add the next expiry without removing newer claims" {
+        val guard = RecentMessageDeduplicator(ttlMillis = 100, maxEntries = 2)
+        guard.claim("later", 200) shouldBe MessageClaimResult.ACCEPTED
+        guard.claim("earlier", 100) shouldBe MessageClaimResult.ACCEPTED
+
+        guard.purgeExpired(199) shouldBe 0
+        guard.purgeExpired(200) shouldBe 1
+        guard.claim("later", 200) shouldBe MessageClaimResult.DUPLICATE
+        guard.claim("earlier", 200) shouldBe MessageClaimResult.ACCEPTED
+        guard.purgeExpired(300) shouldBe 2
+    }
+
     "rejects unsafe ids before touching the cache" {
         val guard = RecentMessageDeduplicator(ttlMillis = 10)
         shouldThrow<IllegalArgumentException> { guard.claim("event\nadmin", 0) }

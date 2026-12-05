@@ -52,6 +52,8 @@ class LeasedNetworkDirectory<K : Any, V : Any>(
     private val monitor = Any()
     private val entries = LinkedHashMap<K, NetworkLeaseEntry<K, V>>()
     private var lastObservedClock: Long? = null
+    // Removing or renewing an entry may leave this bound earlier than the next live expiry.
+    private var nextExpiryMillis = Long.MAX_VALUE
 
     init {
         require(leaseMillis > 0L) { "Network lease duration must be positive" }
@@ -95,6 +97,7 @@ class LeasedNetworkDirectory<K : Any, V : Any>(
             expiresAtMillis = expiresAt,
         )
         entries[key] = entry
+        nextExpiryMillis = minOf(nextExpiryMillis, expiresAt)
         NetworkLeaseObservation.Accepted(entry, replaced = previous != null)
     }
 
@@ -114,12 +117,12 @@ class LeasedNetworkDirectory<K : Any, V : Any>(
     /** Returns the keys removed at this clock observation, in stable insertion order. */
     fun expire(): List<K> = synchronized(monitor) {
         val now = observeClockLocked() ?: return@synchronized emptyList()
-        removeExpiredLocked(now)
+        removeExpiredLocked(now, collectKeys = true)
     }
 
     fun remove(key: K): NetworkLeaseEntry<K, V>? = synchronized(monitor) { entries.remove(key) }
 
-    fun clear() = synchronized(monitor) { entries.clear() }
+    fun clear() = synchronized(monitor) { clearLocked() }
 
     fun size(): Int = synchronized(monitor) { entries.size }
 
@@ -129,16 +132,34 @@ class LeasedNetworkDirectory<K : Any, V : Any>(
         val previous = lastObservedClock
         lastObservedClock = now
         if (previous != null && now < previous) {
-            entries.clear()
+            clearLocked()
             return null
         }
         return now
     }
 
-    private fun removeExpiredLocked(now: Long): List<K> {
-        val expired = entries.values.filter { now >= it.expiresAtMillis }.map(NetworkLeaseEntry<K, V>::key)
-        expired.forEach(entries::remove)
-        return expired
+    private fun clearLocked() {
+        entries.clear()
+        nextExpiryMillis = Long.MAX_VALUE
+    }
+
+    private fun removeExpiredLocked(now: Long, collectKeys: Boolean = false): List<K> {
+        if (now < nextExpiryMillis) return emptyList()
+
+        val expired = if (collectKeys) ArrayList<K>() else null
+        var nextExpiry = Long.MAX_VALUE
+        val iterator = entries.values.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (now >= entry.expiresAtMillis) {
+                expired?.add(entry.key)
+                iterator.remove()
+            } else {
+                nextExpiry = minOf(nextExpiry, entry.expiresAtMillis)
+            }
+        }
+        nextExpiryMillis = nextExpiry
+        return expired.orEmpty()
     }
 
     private fun validateOrigin(origin: String) {

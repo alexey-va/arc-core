@@ -51,10 +51,13 @@ private val configLog = LoggerFactory.getLogger(Config::class.java)
  * the ARCCore-compatible API and will eventually move to extension functions.
  */
 @Suppress("UNCHECKED_CAST")
-open class Config(
+open class Config internal constructor(
     private val folder: Path,
     private val filePath: String,
+    capturedContent: String?,
 ) {
+    constructor(folder: Path, filePath: String) : this(folder, filePath, null)
+
     val dataFolder: File get() = folder.toFile()
 
     // ── SnakeYAML Engine v2 internals ──────────────────────────────────────
@@ -85,12 +88,13 @@ open class Config(
             .build()
 
     init {
-        Files.createDirectories(folder)
-        // Copy the bundled default resource to disk if missing — same as old behaviour.
-        // In production ARC.createDefaultConfigs() has already done this; in tests this
-        // ensures the bundled YAML is present in the temp directory before first load.
-        copyDefaultConfig(filePath, folder, false)
-        rootNode = loadNode()
+        rootNode = if (capturedContent != null) {
+            parseMapping(capturedContent)
+        } else {
+            Files.createDirectories(folder)
+            copyDefaultConfig(filePath, folder, false)
+            loadNode()
+        }
     }
 
     // ── Comment API ────────────────────────────────────────────────────────
@@ -892,21 +896,21 @@ open class Config(
         return try {
             val file = folder.resolve(filePath)
             if (!Files.exists(file)) return createMappingNode(mutableListOf())
-            val content = file.toFile().readText()
-            if (content.isBlank()) return createMappingNode(mutableListOf())
-            val parseContent = prepareYamlContentForParsing(content)
-            if (parseContent != content) {
-                configLog.debug("Sanitized YAML before parse: {} ({} -> {} chars)", filePath, content.length, parseContent.length)
-            }
-            val node =
-                Compose(loadSettings)
-                    .composeReader(SnakeYamlEngineStringReader(parseContent))
-                    .orElse(null)
-            if (node is MappingNode) node else createMappingNode(mutableListOf())
+            parseMapping(file.toFile().readText())
         } catch (e: Exception) {
             configLog.error("Could not load config: {}", filePath, e)
             createMappingNode(mutableListOf())
         }
+    }
+
+    private fun parseMapping(content: String): MappingNode {
+        if (content.isBlank()) return createMappingNode(mutableListOf())
+        val parseContent = prepareYamlContentForParsing(content)
+        if (parseContent != content) {
+            configLog.debug("Sanitized YAML before parse: {} ({} -> {} chars)", filePath, content.length, parseContent.length)
+        }
+        val node = Compose(loadSettings).composeReader(SnakeYamlEngineStringReader(parseContent)).orElse(null)
+        return node as? MappingNode ?: createMappingNode(mutableListOf())
     }
 
     private fun getValue(keyPath: String): Any? =

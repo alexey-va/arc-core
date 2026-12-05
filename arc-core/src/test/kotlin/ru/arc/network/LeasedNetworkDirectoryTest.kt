@@ -100,4 +100,31 @@ class LeasedNetworkDirectoryTest : FreeSpec({
         directory.expire() shouldContainExactly listOf("a", "b")
         directory.expire() shouldBe emptyList()
     }
+
+    "earlier source times and renewal update expiry without reordering leases" {
+        var now = 100L
+        val directory = LeasedNetworkDirectory<String, String>(leaseMillis = 20, maxEntries = 3) { now }
+        directory.observe("a", "spawn", "one", observedAtMillis = 90)
+        directory.observe("b", "survival", "two")
+        directory.observe("c", "classic", "three", observedAtMillis = 85)
+
+        now = 105
+        directory.expire() shouldContainExactly listOf("c")
+        directory.observe("a", "spawn", "renewed", observedAtMillis = 100)
+        now = 110
+        directory.expire() shouldBe emptyList()
+        directory.snapshot().map { it.value } shouldContainExactly listOf("renewed", "two")
+        now = 120
+        directory.expire() shouldContainExactly listOf("a", "b")
+    }
+
+    "a saturated lease expires at Long.MAX_VALUE" {
+        var now = Long.MAX_VALUE - 3
+        val directory = LeasedNetworkDirectory<String, String>(leaseMillis = 5, maxEntries = 1) { now }
+        directory.observe("a", "spawn", "one")
+
+        directory.get("a")?.value shouldBe "one"
+        now = Long.MAX_VALUE
+        directory.expire() shouldContainExactly listOf("a")
+    }
 })
