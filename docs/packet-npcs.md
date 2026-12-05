@@ -3,7 +3,11 @@
 `ru.arc.paper.npc.PaperPacketNpcs` renders ephemeral player actors without Bukkit
 entities, native AI, tracking, collision, chunk tickets or persistence. It targets
 Minecraft/Paper 1.21.11 with the PacketEvents 2.12.1 API. The item-use metadata
-type is also verified against the installed PacketEvents 2.14.0 artifact. Declare the
+and hand swings are also checked with PacketEvents 2.14.0. On Paper 26.3 the
+server registers a dedicated swing packet which carries the hand and the held
+item's attack animation. On 1.21.11, hand swings use the entity animation packet.
+`PacketNpcSwingTest` verifies that both hands animate and a neighbouring NPC
+stays visible on both protocols. Declare the
 `paper-packet-npcs` consumer capability, depend on ArcCore and PacketEvents, and keep
 PacketEvents and `arc-core-paper-api` out of the consumer's shaded artifact.
 

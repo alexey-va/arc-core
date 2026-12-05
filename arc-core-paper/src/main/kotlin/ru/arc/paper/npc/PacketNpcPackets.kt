@@ -1,13 +1,19 @@
 package ru.arc.paper.npc
 
+import com.github.retrooper.packetevents.PacketEvents
 import com.github.retrooper.packetevents.protocol.attribute.Attributes
+import com.github.retrooper.packetevents.protocol.component.ComponentTypes
+import com.github.retrooper.packetevents.protocol.component.builtin.item.ItemSwingAnimation
 import com.github.retrooper.packetevents.protocol.entity.EntityPositionData
 import com.github.retrooper.packetevents.protocol.entity.data.EntityData
 import com.github.retrooper.packetevents.protocol.entity.data.EntityDataTypes
 import com.github.retrooper.packetevents.protocol.entity.pose.EntityPose
 import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes
+import com.github.retrooper.packetevents.protocol.packettype.PacketType
 import com.github.retrooper.packetevents.protocol.player.Equipment
+import com.github.retrooper.packetevents.protocol.player.EquipmentSlot
 import com.github.retrooper.packetevents.protocol.player.GameMode
+import com.github.retrooper.packetevents.protocol.player.InteractionHand
 import com.github.retrooper.packetevents.protocol.player.TextureProperty
 import com.github.retrooper.packetevents.protocol.player.UserProfile
 import com.github.retrooper.packetevents.util.Vector3d
@@ -24,7 +30,7 @@ import java.util.EnumSet
 import java.util.Optional
 import kotlin.math.abs
 
-/** PacketEvents 2.12.1, Minecraft 1.21.11. Pure, invoked only on the connection event loop. */
+/** Builds PacketEvents wrappers on the connection event loop. */
 internal object PacketNpcPackets {
     fun spawn(frame: PacketNpcFrame): List<PacketWrapper<*>> = buildList {
         val profile = UserProfile(frame.profile.uuid, frame.profile.name, frame.profile.texture?.let {
@@ -81,9 +87,25 @@ internal object PacketNpcPackets {
         }
         if (old.headYaw != frame.headYaw) add(WrapperPlayServerEntityHeadLook(frame.entityId, frame.headYaw))
         // At most one recent gesture survives a coalesced burst, never historical animation replay.
-        if (old.swing != frame.swing) add(WrapperPlayServerEntityAnimation(frame.entityId,
-            if (frame.offHandSwing) EntityAnimationType.SWING_OFF_HAND else EntityAnimationType.SWING_MAIN_ARM))
+        if (old.swing != frame.swing) add(swing(frame))
         if (old.hurt != frame.hurt) add(WrapperPlayServerHurtAnimation(frame.entityId, frame.bodyYaw))
+    }
+
+    // Paper sends its native protocol before any client translation. Older registries have no dedicated swing packet.
+    private val swingType by lazy { PacketType.Play.Server.entries.firstOrNull { it.name == "SWING_ANIMATION" } }
+    private val swingPacket by lazy { requireNotNull(swingType?.wrapperClass).getConstructor(
+        Int::class.javaPrimitiveType, InteractionHand::class.java, ItemSwingAnimation::class.java) }
+    private val attackAnimation by lazy { ComponentTypes.getByName("minecraft:attack_animation") }
+
+    private fun swing(frame: PacketNpcFrame): PacketWrapper<*> {
+        val type = swingType
+        if (type == null || type.getId(PacketEvents.getAPI().serverManager.version.toClientVersion()) < 0)
+            return WrapperPlayServerEntityAnimation(frame.entityId,
+                if (frame.offHandSwing) EntityAnimationType.SWING_OFF_HAND else EntityAnimationType.SWING_MAIN_ARM)
+        val hand = if (frame.offHandSwing) InteractionHand.OFF_HAND else InteractionHand.MAIN_HAND
+        val item = frame.equipment[if (frame.offHandSwing) EquipmentSlot.OFF_HAND else EquipmentSlot.MAIN_HAND]
+        val animation = attackAnimation?.let { item?.getComponent(it)?.orElse(null) } as? ItemSwingAnimation
+        return swingPacket.newInstance(frame.entityId, hand, animation ?: ItemSwingAnimation(ItemSwingAnimation.Type.WHACK, 6))
     }
 
     fun remove(frame: PacketNpcFrame, lease: PacketNpcLease?): List<PacketWrapper<*>> = buildList {

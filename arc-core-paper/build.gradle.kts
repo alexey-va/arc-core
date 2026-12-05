@@ -36,7 +36,7 @@ dependencies {
     testImplementation(project(":arc-core-sql"))
     testImplementation(project(":arc-core-redis"))
     testImplementation("io.mockk:mockk:1.14.7")
-    testImplementation("com.github.retrooper:packetevents-spigot:2.12.1")
+    testImplementation("com.github.retrooper:packetevents-spigot:2.14.0")
     testRuntimeOnly("io.netty:netty-transport:4.2.7.Final")
 }
 

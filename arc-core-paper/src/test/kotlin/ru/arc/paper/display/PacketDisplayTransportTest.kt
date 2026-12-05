@@ -1266,8 +1266,8 @@ private fun WrapperPlayServerEntityMetadata.metadataValue(index: Int): Any? =
     entityMetadata.single { it.index == index }.value
 
 /** Real registry and buffer plumbing, with no live player/channel operations. */
-internal class TestPacketEventsApi : PacketEventsAPI<Any>() {
-    private val server = ServerManager { ServerVersion.V_1_21_11 }
+internal class TestPacketEventsApi(version: ServerVersion = ServerVersion.V_1_21_11) : PacketEventsAPI<Any>() {
+    private val server = ServerManager { version }
     private val netty = NettyManagerImpl()
     override fun getServerManager() = server
     override fun getNettyManager() = netty
