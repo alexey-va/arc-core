@@ -1,4 +1,4 @@
-# Packet player NPCs
+# Packet NPCs
 
 `ru.arc.paper.npc.PaperPacketNpcs` renders ephemeral player actors without Bukkit
 entities, native AI, tracking, collision, chunk tickets or persistence. It targets
@@ -38,6 +38,13 @@ actor.isUsingMainHand = true
 // At the end of the consumer's activity, before restoring its ordinary held item:
 actor.isUsingMainHand = false
 ```
+
+Use `spawnSkeleton(location)` for a native client-side skeleton. Its handle
+shares the same visibility, interaction, equipment and cleanup rules. The
+client receives no player profile, skin metadata or team for this actor.
+Its standing body and eye heights are 1.99 and 1.74 blocks before scaling.
+Only standing and riding are supported. Pass the feet location to `sit`.
+Skeletons use a vehicle attachment of `.7 * scale` above the feet.
 
 The two-argument owner constructor supplies an owned native queue. The profile's
 UUID and ASCII name must be unique within that owner; use internal names rather

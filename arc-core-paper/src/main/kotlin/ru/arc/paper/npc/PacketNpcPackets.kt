@@ -33,6 +33,25 @@ import kotlin.math.abs
 /** Builds PacketEvents wrappers on the connection event loop. */
 internal object PacketNpcPackets {
     fun spawn(frame: PacketNpcFrame): List<PacketWrapper<*>> = buildList {
+        val type = when (frame.kind) {
+            PacketNpcKind.PLAYER -> {
+                addAll(playerIdentity(frame))
+                EntityTypes.PLAYER
+            }
+            PacketNpcKind.SKELETON -> EntityTypes.SKELETON
+        }
+        add(WrapperPlayServerSpawnEntity(frame.entityId, Optional.of(frame.profile.uuid), type,
+            Vector3d(frame.x, frame.y, frame.z), frame.pitch, frame.bodyYaw, frame.headYaw, 0, Optional.empty()))
+        // LivingEntity.onSyncedDataUpdated captures the held item when use starts.
+        // It must already be equipped before the active-hand metadata arrives.
+        if (frame.equipment.isNotEmpty()) add(equipment(frame))
+        add(metadata(frame))
+        add(scale(frame))
+        add(WrapperPlayServerEntityHeadLook(frame.entityId, frame.headYaw))
+        if (frame.seated) addAll(spawnSeat(frame))
+    }
+
+    private fun playerIdentity(frame: PacketNpcFrame): List<PacketWrapper<*>> = buildList {
         val profile = UserProfile(frame.profile.uuid, frame.profile.name, frame.profile.texture?.let {
             listOf(TextureProperty("textures", it, frame.profile.signature))
         }.orEmpty())
@@ -44,15 +63,6 @@ internal object PacketNpcPackets {
             ScoreBoardTeamInfo(Component.empty(), Component.empty(), Component.empty(),
                 NameTagVisibility.NEVER, CollisionRule.NEVER, NamedTextColor.WHITE, OptionData.NONE),
             listOf(frame.profile.name)))
-        add(WrapperPlayServerSpawnEntity(frame.entityId, Optional.of(frame.profile.uuid), EntityTypes.PLAYER,
-            Vector3d(frame.x, frame.y, frame.z), frame.pitch, frame.bodyYaw, frame.headYaw, 0, Optional.empty()))
-        // LivingEntity.onSyncedDataUpdated captures the held item when use starts.
-        // It must already be equipped before the active-hand metadata arrives.
-        if (frame.equipment.isNotEmpty()) add(equipment(frame))
-        add(metadata(frame))
-        add(scale(frame))
-        add(WrapperPlayServerEntityHeadLook(frame.entityId, frame.headYaw))
-        if (frame.seated) addAll(spawnSeat(frame))
     }
 
     fun update(old: PacketNpcFrame, frame: PacketNpcFrame): List<PacketWrapper<*>> = buildList {
@@ -118,8 +128,10 @@ internal object PacketNpcPackets {
         frame.seat?.let { add(WrapperPlayServerSetPassengers(it.entityId, intArrayOf())) }
         add(WrapperPlayServerDestroyEntities(frame.entityId))
         frame.seat?.let { add(WrapperPlayServerDestroyEntities(it.entityId)) }
-        add(WrapperPlayServerPlayerInfoRemove(frame.profile.uuid))
-        add(WrapperPlayServerTeams(frame.teamName, TeamMode.REMOVE, null as ScoreBoardTeamInfo?, emptyList<String>()))
+        if (frame.kind == PacketNpcKind.PLAYER) {
+            add(WrapperPlayServerPlayerInfoRemove(frame.profile.uuid))
+            add(WrapperPlayServerTeams(frame.teamName, TeamMode.REMOVE, null as ScoreBoardTeamInfo?, emptyList<String>()))
+        }
     }
 
     private fun spawnSeat(frame: PacketNpcFrame): List<PacketWrapper<*>> {
@@ -136,9 +148,9 @@ internal object PacketNpcPackets {
         )
     }
 
-    // Exact 1.21.11: marker PASSENGER=(0,0,0), Avatar VEHICLE=(0,.6,0)*scale;
+    // Native marker PASSENGER=(0,0,0). VEHICLE is .6 for avatars and .7 for skeletons.
     // Entity.positionRider subtracts VEHICLE from the carrier's passenger position.
-    private fun seatPosition(frame: PacketNpcFrame) = Vector3d(frame.x, frame.y + .6 * frame.scale, frame.z)
+    private fun seatPosition(frame: PacketNpcFrame) = Vector3d(frame.x, frame.y + frame.kind.ridingOffset * frame.scale, frame.z)
 
     private fun equipment(frame: PacketNpcFrame) = WrapperPlayServerEntityEquipment(frame.entityId,
         frame.equipment.map { (slot, item) -> Equipment(slot, item.copy()) })
@@ -147,6 +159,15 @@ internal object PacketNpcPackets {
         listOf(WrapperPlayServerUpdateAttributes.Property(Attributes.SCALE, frame.scale, emptyList())))
 
     internal fun metadata(frame: PacketNpcFrame): WrapperPlayServerEntityMetadata {
+        if (frame.kind == PacketNpcKind.SKELETON) {
+            // Mob index 16 is not an avatar skin mask. Leave all mob defaults intact.
+            return WrapperPlayServerEntityMetadata(frame.entityId, listOf(
+                EntityData(4, EntityDataTypes.BOOLEAN, true), // silent
+                EntityData(5, EntityDataTypes.BOOLEAN, true), // no gravity
+                EntityData(8, EntityDataTypes.BYTE, (if (frame.usingMainHand) 1 else 0).toByte()),
+                EntityData(15, EntityDataTypes.BYTE, 0x01.toByte()), // no AI, passive arms
+            ))
+        }
         // Verified from the mapped 1.21.11 server's Entity/LivingEntity/Avatar defineId order:
         // Entity has 0..7; LivingEntity adds flags8 and 9..14 (sleeping position); Avatar adds main arm15
         // and skin layers16. Player's old skin index17 is WRONG since the Avatar extraction.

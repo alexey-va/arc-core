@@ -286,6 +286,24 @@ class PacketNpcTransportTest : FreeSpec({
         java.lang.ref.Reference.reachabilityFence(channel)
     }
 
+    "seated skeleton replays the right entity type and mount without any player info or skin flags" {
+        val frame = npcFrame().copy(y = 64.32, seat = PacketNpcSeat(100, UUID(0, 100)),
+            seated = true, scale = 1.171875, kind = PacketNpcKind.SKELETON)
+        val spawn = PacketNpcPackets.spawn(frame)
+        val bodies = spawn.filterIsInstance<WrapperPlayServerSpawnEntity>()
+        bodies.first().entityType shouldBe com.github.retrooper.packetevents.protocol.entity.type.EntityTypes.SKELETON
+        bodies.last().position.y shouldBe 64.32 + .7 * 1.171875
+        spawn.filterIsInstance<WrapperPlayServerSetPassengers>().single().passengers.toList() shouldBe listOf(frame.entityId)
+        spawn.filterIsInstance<WrapperPlayServerEntityMetadata>().first().entityMetadata.map { it.index } shouldBe listOf(4, 5, 8, 15)
+        spawn.filterIsInstance<WrapperPlayServerPlayerInfoUpdate>().size shouldBe 0
+        PacketNpcPackets.update(frame, frame).size shouldBe 0
+        val removed = PacketNpcPackets.remove(frame, null)
+        removed.filterIsInstance<WrapperPlayServerDestroyEntities>().flatMap { it.entityIds.toList() } shouldBe
+            listOf(frame.entityId, 100)
+        removed.filterIsInstance<WrapperPlayServerPlayerInfoRemove>().size shouldBe 0
+        (spawn + removed).filterIsInstance<WrapperPlayServerTeams>().size shouldBe 0
+    }
+
     "seating keeps the actor and its child lease while native riding offsets and dismount reset movement" {
         val backend = NpcBackend()
         val channel = Any()

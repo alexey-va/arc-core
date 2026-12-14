@@ -25,11 +25,17 @@ data class PacketNpcProfile(val uuid: UUID, val name: String, val texture: Strin
     }
 }
 
+/** Native body dimensions and the feet-to-vehicle attachment used by the client when riding. */
+enum class PacketNpcKind(val height: Double, val eyes: Double, internal val ridingOffset: Double) {
+    PLAYER(1.8, 1.62, .6),
+    SKELETON(1.99, 1.74, .7),
+}
+
 enum class PacketNpcPose { STANDING, CROUCHING, SLEEPING, SWIMMING }
 enum class PacketNpcInteraction { ATTACK, INTERACT }
 
 /**
- * One client-only player actor. All handle reads/mutations belong to Paper's owning thread.
+ * One client-only actor, with a player body by default. All handle reads/mutations belong to Paper's owning thread.
  * No Bukkit entity, AI, collision, inventory, persistence or skin resolver is created.
  * The consumer owns movement, activity, combat and audience policy.
  */
@@ -38,6 +44,7 @@ class PacketPlayerNpc internal constructor(
     val entityId: Int,
     val profile: PacketNpcProfile,
     location: Location,
+    val kind: PacketNpcKind = PacketNpcKind.PLAYER,
 ) {
     private var position = location.clone()
     private var lifetime = AtomicBoolean(true)
@@ -62,13 +69,13 @@ class PacketPlayerNpc internal constructor(
     val isValid: Boolean get() = active && !owner.closed
     // Native 1.21.11 keeps SLEEPING_DIMENSIONS fixed; other poses scale their dimensions.
     val height: Double get() = when (pose) {
-        PacketNpcPose.STANDING -> 1.8 * scale
+        PacketNpcPose.STANDING -> kind.height * scale
         PacketNpcPose.CROUCHING -> 1.5 * scale
         PacketNpcPose.SLEEPING -> 0.2
         PacketNpcPose.SWIMMING -> 0.6 * scale
     }
     val eyeHeight: Double get() = when (pose) {
-        PacketNpcPose.STANDING -> 1.62 * scale
+        PacketNpcPose.STANDING -> kind.eyes * scale
         PacketNpcPose.CROUCHING -> 1.27 * scale
         PacketNpcPose.SLEEPING -> 0.2
         PacketNpcPose.SWIMMING -> 0.4 * scale
@@ -87,7 +94,12 @@ class PacketPlayerNpc internal constructor(
     var pitch: Float = location.pitch
         set(value) { owner.checkThread(); require(value.isFinite()); field = value.coerceIn(-90f, 90f) }
     var pose: PacketNpcPose = PacketNpcPose.STANDING
-        set(value) { owner.checkThread(); if (value != PacketNpcPose.STANDING) stand(); field = value }
+        set(value) {
+            owner.checkThread()
+            require(kind == PacketNpcKind.PLAYER || value == PacketNpcPose.STANDING) { "Skeletons use the native standing or riding pose" }
+            if (value != PacketNpcPose.STANDING) stand()
+            field = value
+        }
     /**
      * Native continuous main-hand item use (for example eating), independent of swing and pose.
      * Both accessors belong to Paper's owning thread. The consumer supplies the held item,
@@ -198,7 +210,7 @@ class PacketPlayerNpc internal constructor(
         angle(bodyYaw), angle(headYaw), angle(pitch), pose,
         bed?.takeIf { pose == PacketNpcPose.SLEEPING }?.let { PacketNpcBed(it.blockX, it.blockY, it.blockZ) },
         equipment, swing, hurt, lifetime, scale = scale, seat = seat, seated = isSeated, usingMainHand = isUsingMainHand,
-        offHandSwing = offHandSwing,
+        offHandSwing = offHandSwing, kind = kind,
     )
 
     internal fun lease(viewerId: UUID): PacketNpcLease? = owner.lease(viewerId, entityId)
@@ -226,6 +238,7 @@ internal data class PacketNpcFrame(
     val seated: Boolean = false,
     val usingMainHand: Boolean = false,
     val offHandSwing: Boolean = false,
+    val kind: PacketNpcKind = PacketNpcKind.PLAYER,
 ) {
     val chunkKey: Long get() = (floor(x).toInt().shr(4).toLong() and 0xffffffffL) or (floor(z).toInt().shr(4).toLong() shl 32)
     val teamName: String get() = "arcnpc${entityId.toString(36)}"

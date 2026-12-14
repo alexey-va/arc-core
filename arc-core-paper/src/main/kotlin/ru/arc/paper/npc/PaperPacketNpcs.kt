@@ -90,12 +90,25 @@ class PaperPacketNpcs internal constructor(
         tasks.runTimer(1, 1) { refresh() }
     }
 
-    fun spawnPlayer(location: Location, profile: PacketNpcProfile): PacketPlayerNpc {
+    fun spawnPlayer(location: Location, profile: PacketNpcProfile): PacketPlayerNpc =
+        spawn(location, profile, PacketNpcKind.PLAYER)
+
+    /**
+     * Client-only unarmed skeleton. The identifier belongs to this owner. No player list,
+     * team, skin or Bukkit entity is created. Uses the same tracking, seating and input leases.
+     */
+    fun spawnSkeleton(location: Location): PacketPlayerNpc {
+        val id = UUID.randomUUID()
+        val profile = PacketNpcProfile(id, "sk_" + id.toString().replace("-", "").take(13), null, null)
+        return spawn(location, profile, PacketNpcKind.SKELETON)
+    }
+
+    private fun spawn(location: Location, profile: PacketNpcProfile, kind: PacketNpcKind): PacketPlayerNpc {
         checkThread(); check(!closed) { "Packet NPC owner is closed" }
         val world = requireNotNull(location.world)
         require(listOf(location.x, location.y, location.z).all(Double::isFinite))
         require(handles.values.none { it.uniqueId == profile.uuid || it.profile.name == profile.name }) { "NPC profile UUID and name must be unique within their owner" }
-        val actor = PacketPlayerNpc(this, nextEntityId(world), profile, location)
+        val actor = PacketPlayerNpc(this, nextEntityId(world), profile, location, kind)
         handles[actor.entityId] = actor
         transport.ownedIds.add(actor.entityId)
         return actor
@@ -123,7 +136,7 @@ class PaperPacketNpcs internal constructor(
             if (!actor.isValid || !actor.isVisibleByDefault) continue
             val frame = actor.frame()
             if (!bounds.contains(frame.worldId, frame.x, frame.y, frame.z)) continue
-            result.add(ArcSceneEntity(frame.worldId, "packet-npc:${frame.profile.uuid}", "PLAYER", actor.sceneLabel,
+            result.add(ArcSceneEntity(frame.worldId, "packet-npc:${frame.profile.uuid}", frame.kind.name, actor.sceneLabel,
                 frame.x, frame.y, frame.z, frame.bodyYaw, frame.headYaw, frame.pitch, frame.pose.name,
                 frame.scale, frame.seated, frame.profile.texture, actor.sceneEquipment()))
             if (result.size == limit) break

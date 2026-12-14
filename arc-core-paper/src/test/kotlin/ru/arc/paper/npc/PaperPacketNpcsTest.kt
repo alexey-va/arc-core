@@ -279,6 +279,25 @@ class PaperPacketNpcsTest : FreeSpec({
         }
     }
 
+    "seated skeletons use native scaling and cannot switch to an avatar-only pose" {
+        MockBukkitTestRuntime.open().use {
+            NpcFixture().use { f ->
+                val feet = Location(f.world, 0.0, 64.0, .075)
+                val actor = f.owner.spawnSkeleton(feet)
+                actor.kind shouldBe PacketNpcKind.SKELETON
+                actor.scale = 1.171875
+                actor.height shouldBe 1.99 * actor.scale
+                actor.eyeHeight shouldBe 1.74 * actor.scale
+                actor.sit(feet)
+                runCatching { actor.pose = PacketNpcPose.CROUCHING }.isFailure shouldBe true
+                actor.isSeated shouldBe true
+                actor.frame().kind shouldBe PacketNpcKind.SKELETON
+                actor.remove()
+                actor.isValid shouldBe false
+            }
+        }
+    }
+
     "a seated handle preserves feet input and ends its mount on movement pose world change and removal" {
         MockBukkitTestRuntime.open().use {
             NpcFixture().use { f ->
