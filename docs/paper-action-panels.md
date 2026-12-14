@@ -20,6 +20,11 @@ val panels = PaperActionPanels(plugin, displays, object : ActionPanelController<
 })
 ```
 
+When the owner knows no player can use a panel, `tick(false)` clears current
+panels, guide suppression and retry state without scanning the online list.
+Resume with `tick()` or `tick(true)`. `activeViewerIds()` returns a detached
+snapshot for reconciling owner-specific guides.
+
 The display-taking constructor borrows the existing `PaperPacketDisplays` owner.
 The source-taking constructor creates and closes its own owner. Both use the
 same asynchronous packet encoding, admission budget, delta transport and ordered

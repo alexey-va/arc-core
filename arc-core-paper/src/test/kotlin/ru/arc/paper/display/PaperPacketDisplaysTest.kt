@@ -20,6 +20,7 @@ import org.bukkit.entity.ItemDisplay
 import org.bukkit.entity.TextDisplay
 import org.bukkit.entity.Player
 import org.bukkit.entity.Horse
+import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.event.player.PlayerRespawnEvent
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.ServicePriority
@@ -737,6 +738,76 @@ class PaperPacketDisplaysTest : FreeSpec({
                 transport.forPlayer(observer).last().passengers shouldBe emptyMap()
                 transport.forPlayer(observer).last().frames.map { it.x } shouldBe List(3) { -20.0 }
                 shouldThrow<IllegalArgumentException> { parts.first().attachTo(horse, Vector(Double.NaN, 0.0, 0.0)) }
+            }
+        }
+    }
+
+    "no viewers skip dirty frames while participants run and the next arrival sees the latest text" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.loadPlugin<TestPaperPlugin>()
+            val world = paper.addSimpleWorld("empty")
+            val audience = MutableAudience()
+            val transport = RecordingTransport()
+            testPacketDisplays(plugin, transport, LifecycleTaskScope(TestTaskScheduler()), audience).use { displays ->
+                val handle = displays.spawnText(Location(world, 1.0, 64.0, 1.0), Component.text("before"))
+                var passes = 0
+                displays.participate(object : PacketDisplayCaptureParticipant {
+                    override fun captureSteps(viewers: List<PacketDisplayViewer>): Iterator<Unit> {
+                        passes++
+                        return emptyList<Unit>().iterator()
+                    }
+                    override fun closeSteps() = emptyList<Unit>().iterator()
+                })
+                displays.refreshFully()
+                passes shouldBe 1
+                val field = PacketDisplay::class.java.getDeclaredField("cachedFrame").apply { isAccessible = true }
+                field.get(handle) shouldBe null
+                handle.text(Component.text("now"))
+                val player = paper.addPlayer("Arrival")
+                audience.values = listOf(viewer(player, world.uid))
+                displays.refreshFully()
+                transport.forPlayer(player).last().frames.single().metadata.content shouldBe PacketDisplayContent.Text(Component.text("now"))
+                audience.values = emptyList()
+                displays.refreshFully()
+                transport.forPlayer(player).last().frames shouldBe emptyList()
+            }
+        }
+    }
+
+    "quit invalidates an in-progress capture and a late chunk event cannot recreate its epoch" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.loadPlugin<TestPaperPlugin>()
+            val world = paper.addSimpleWorld("rejoin")
+            val player = paper.addPlayer("Viewer")
+            val audience = MutableAudience().apply { values = listOf(viewer(player, world.uid)) }
+            val transport = RecordingTransport()
+            testPacketDisplays(plugin, transport, LifecycleTaskScope(TestTaskScheduler()), audience).use { displays ->
+                val handle = displays.spawnText(Location(world, 1.0, 64.0, 1.0), Component.text("old"))
+                val field = displays.javaClass.getDeclaredField("viewerEpochs").apply { isAccessible = true }
+                val epochs = field.get(displays) as Map<*, *>
+                val quit = PlayerQuitEvent(player, Component.empty(), PlayerQuitEvent.QuitReason.DISCONNECTED)
+                val late = PlayerChunkUnloadEvent(world.getChunkAt(0, 0), player)
+                val disconnect = object : PacketDisplayCaptureParticipant {
+                    override fun captureSteps(viewers: List<PacketDisplayViewer>) = sequence {
+                        epochs.size shouldBe 1
+                        displays.onQuit(quit)
+                        displays.onChunkUnload(late)
+                        yield(Unit)
+                    }.iterator()
+                    override fun closeSteps() = emptyList<Unit>().iterator()
+                }
+                displays.participate(disconnect)
+                displays.refreshFully()
+                epochs.size shouldBe 0
+                transport.connections.isEmpty() shouldBe true
+                displays.remove(disconnect)
+                handle.text(Component.text("new"))
+                displays.refreshFully()
+                val current = transport.forPlayer(player).last()
+                current.resetChunks shouldBe emptySet()
+                current.frames.single().metadata.content shouldBe PacketDisplayContent.Text(Component.text("new"))
+                displays.onQuit(quit)
+                epochs.size shouldBe 0
             }
         }
     }

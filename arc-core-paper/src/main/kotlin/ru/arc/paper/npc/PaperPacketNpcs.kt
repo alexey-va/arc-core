@@ -72,6 +72,7 @@ class PaperPacketNpcs internal constructor(
     private data class Viewer(val connection: PacketNpcConnection, val world: UUID)
     private val viewers = mutableMapOf<UUID, Viewer>()
     private val epochs = mutableMapOf<UUID, Long>()
+    private var nextEpoch = 0L
     private val resetChunks = mutableMapOf<UUID, MutableSet<Long>>()
     private val resets = mutableSetOf<UUID>()
     private val retirements = ConcurrentHashMap.newKeySet<CompletableFuture<Void>>()
@@ -180,13 +181,14 @@ class PaperPacketNpcs internal constructor(
         val generations = hashMapOf<UUID, Long>()
         yieldAll(audience.captureSteps {
             snapshot.add(it)
-            generations[it.id] = epochs[it.id] ?: 0L
+            generations[it.id] = epochs.getOrPut(it.id) { ++nextEpoch }
         })
         val currentIds = snapshot.mapTo(hashSetOf()) { it.id }
         for (id in viewers.keys.toList()) {
             if (id !in currentIds) retire(id)
             yield(Unit)
         }
+        if (snapshot.isEmpty()) return@sequence
         val capturedRevision = revision
         val frames = arrayListOf<Pair<PacketPlayerNpc, PacketNpcFrame>>()
         for (actor in handles.values.toList()) { frames.add(actor to actor.frame()); yield(Unit) }
@@ -200,7 +202,7 @@ class PaperPacketNpcs internal constructor(
                 if (++batch == 16) { batch = 0; yield(Unit) }
             }
             if (batch != 0) yield(Unit)
-            if (closed || revision != capturedRevision || generations[viewer.id] != (epochs[viewer.id] ?: 0L) || !audience.isCurrent(viewer)) { yield(Unit); continue }
+            if (closed || revision != capturedRevision || generations[viewer.id] != epochs[viewer.id] || !audience.isCurrent(viewer)) { yield(Unit); continue }
             val previous = viewers[viewer.id]
             if (desired.isEmpty() && previous == null) { yield(Unit); continue }
             val connection = transport.connection(viewer.player)
@@ -249,7 +251,8 @@ class PaperPacketNpcs internal constructor(
     private fun resetChunk(player: Player, chunk: Long) {
         if (closed) return
         val id = player.uniqueId
-        epochs[id] = (epochs[id] ?: 0L) + 1
+        if (id !in epochs) return
+        epochs[id] = ++nextEpoch
         viewers[id]?.connection?.revokeChunk(chunk)
         if (id in viewers) resetChunks.getOrPut(id, ::hashSetOf).add(chunk)
     }
@@ -258,7 +261,8 @@ class PaperPacketNpcs internal constructor(
     private fun reset(player: Player) {
         if (closed) return
         val id = player.uniqueId
-        epochs[id] = (epochs[id] ?: 0L) + 1
+        if (id !in epochs) return
+        epochs[id] = ++nextEpoch
         viewers[id]?.connection?.revokeAll()
         resets.add(id)
     }

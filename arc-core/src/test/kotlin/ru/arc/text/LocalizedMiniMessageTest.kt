@@ -16,6 +16,35 @@ class LocalizedMiniMessageTest : FreeSpec({
         plain.serialize(renderer.render("welcome", "de-DE")) shouldBe "Network • Hello"
     }
 
+    "unused prefixes skip catalog reads while tagged text follows live prefix changes" {
+        var prefix = "<gold>First"
+        var lookups = 0
+        val catalog = object : LocaleCatalog {
+            override fun scalar(path: String) = when (path) {
+                "prefix" -> prefix.also { lookups++ }
+                "plain" -> "<gold>Hello"
+                else -> "<PREFIX> <player>"
+            }
+            override fun lines(path: String) = listOf("Left", "Right")
+        }
+        val text = LocalizedMiniMessage(mapOf("en" to catalog), { "en" })
+        plain.serialize(text.render("plain")) shouldBe "Hello"
+        text.renderLines("lore").map(plain::serialize) shouldBe listOf("Left", "Right")
+        lookups shouldBe 0
+        plain.serialize(text.render("tagged", values = mapOf("player" to text.literal("A")))) shouldBe "First A"
+        prefix = "<gray>Second"
+        plain.serialize(text.renderLazy("tagged", values = mapOf("player" to { text.literal("B") }))) shouldBe "Second B"
+        lookups shouldBe 2
+    }
+
+    "a custom MiniMessage preprocessor can insert a prefix at render time" {
+        val parser = net.kyori.adventure.text.minimessage.MiniMessage.builder()
+            .preProcessor { it.replace("@prefix", "<prefix>") }.build()
+        val catalog = MapCatalog(scalars = mapOf("prefix" to "Live", "message" to "@prefix Hello"), lists = emptyMap())
+        val text = LocalizedMiniMessage(mapOf("en" to catalog), { "en" }, miniMessage = parser)
+        plain.serialize(text.render("message")) shouldBe "Live Hello"
+    }
+
     "renders list fallback and preserves order" {
         renderer().renderLines("lore", "ru-RU").map(plain::serialize)
             .shouldContainExactly("Первая", "Вторая")

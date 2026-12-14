@@ -103,7 +103,8 @@ private class PacketPaperNameplateDisplay(
     }
 
     override fun hide(viewer: Player) {
-        display.hideFrom(viewer)
+        // Private by default. Revoking access need not retain the viewer in a deny list.
+        display.clearAudienceOverride(viewer.uniqueId)
     }
 
     override fun close() {

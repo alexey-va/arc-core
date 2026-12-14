@@ -122,13 +122,34 @@ class PaperActionPanels<C : Any, A : Any> internal constructor(
         plugin.server.pluginManager.registerEvents(this, plugin)
     }
 
-    fun tick() {
+    fun tick() = tick(true)
+
+    /** Pass false only when the owner knows no viewer is eligible. Revokes panels and retries. */
+    fun tick(active: Boolean) {
         displays.checkThread()
         if (closed) return
-        val online = plugin.server.onlinePlayers.toList()
-        val present = online.mapTo(hashSetOf()) { it.uniqueId }
-        ((panels.keys + placementRetries.keys + rendererRetries.keys) - present).forEach(::clear)
-        online.forEach(::refresh)
+        if (!active) {
+            clearAll()
+            return
+        }
+        val online = plugin.server.onlinePlayers
+        if (online.isEmpty()) {
+            clearAll()
+            return
+        }
+        // Keep a stable snapshot across controller callbacks, even when no panel exists yet.
+        val viewers = online.toList()
+        if (panels.isNotEmpty() || placementRetries.isNotEmpty() || rendererRetries.isNotEmpty()) {
+            val present = viewers.mapTo(hashSetOf()) { it.uniqueId }
+            ((panels.keys + placementRetries.keys + rendererRetries.keys) - present).forEach(::clear)
+        }
+        viewers.forEach(::refresh)
+    }
+
+    /** Detached snapshot of displayed panels for owner-side guide reconciliation. */
+    fun activeViewerIds(): Set<UUID> {
+        displays.checkThread()
+        return panels.keys.toSet()
     }
 
     /** Reconcile one viewer; useful when the tool's existing lifecycle already discovers eligibility. */
@@ -497,16 +518,20 @@ class PaperActionPanels<C : Any, A : Any> internal constructor(
         removeCurrent(id)
     }
 
+    private fun clearAll() {
+        if (panels.isNotEmpty()) panels.keys.toList().forEach(::removeCurrent)
+        failuresLogged.clear()
+        placementRetries.clear()
+        rendererRetries.clear()
+    }
+
     override fun close() {
         displays.checkThread()
         if (closed) return
         closed = true
         HandlerList.unregisterAll(this)
-        panels.keys.toList().forEach(::removeCurrent)
+        clearAll()
         controls.close()
-        failuresLogged.clear()
-        placementRetries.clear()
-        rendererRetries.clear()
         if (ownsDisplays) displays.close()
     }
 

@@ -103,6 +103,11 @@ apply the newest immutable snapshot.
 
 ## Optional packet rendering
 
+`PaperPlayerNameplates.openNearbyViewerScoped` uses the same arguments and first
+limits candidates to the same world within `options.maxDistance`, inclusive.
+The visibility policy and viewer content still run on each reconciliation for
+eligible pairs. Use this entry point only when both limits fit the feature.
+
 `PaperPlayerNameplates.openViewerScoped` is the opt-in path for viewer-specific
 content such as clan relationships. It preserves the existing `open` signature
 and behavior. Its `PaperNameplateViewerContent` callback runs on the primary

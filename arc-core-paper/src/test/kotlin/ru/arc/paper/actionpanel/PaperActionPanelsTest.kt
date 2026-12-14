@@ -554,6 +554,23 @@ class PaperActionPanelsTest : FreeSpec({
         } }
     }
 
+    "an inactive owner revokes panels and suppression once and can show them again" {
+        MockBukkitTestRuntime.open().use { paper -> PanelFixture(paper).use { f ->
+            f.refresh()
+            val active = f.panels.activeViewerIds()
+            val calls = f.frameCalls
+            f.panels.tick(false)
+            f.panels.tick(false)
+            f.frameCalls shouldBe calls
+            active shouldBe setOf(f.player.uniqueId)
+            f.panels.activeViewerIds() shouldBe emptySet()
+            f.panels.intercept(f.player) shouldBe false
+            f.suppression shouldBe listOf("first" to true, "first" to false)
+            f.refresh()
+            f.panels.contains(f.player.uniqueId) shouldBe true
+        } }
+    }
+
     "guide suppression restores the old context before activating the replacement and clears once" {
         MockBukkitTestRuntime.open().use { paper -> PanelFixture(paper).use { f ->
             f.refresh()

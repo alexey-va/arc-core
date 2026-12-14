@@ -88,10 +88,15 @@ class PlayerNameplateRegistry(
     private val maxLayersPerTarget: Int = 6,
     private val maxPlainCharactersPerLayer: Int = 160,
 ) {
-    private data class TargetState(
-        val layers: LinkedHashMap<NameplateLayerKey, NameplateLayer> = linkedMapOf(),
-        var revision: Long = 0L,
-    )
+    private class TargetState {
+        val layers = linkedMapOf<NameplateLayerKey, NameplateLayer>()
+        var snapshot: PlayerNameplateSnapshot? = null
+        var revision = 0L
+            set(value) {
+                field = value
+                snapshot = null
+            }
+    }
 
     private val monitor = Any()
     private val targets = linkedMapOf<UUID, TargetState>()
@@ -178,7 +183,7 @@ class PlayerNameplateRegistry(
 
     fun snapshot(playerId: UUID): PlayerNameplateSnapshot? = synchronized(monitor) {
         val state = targets[playerId] ?: return@synchronized null
-        snapshotLocked(playerId, state)
+        state.snapshot ?: snapshotLocked(playerId, state).also { state.snapshot = it }
     }
 
     /** Returns target ids in stable insertion order. */
@@ -204,7 +209,7 @@ class PlayerNameplateRegistry(
             }
         }
         val composed = Component.empty().children(composedChildren)
-        return PlayerNameplateSnapshot(playerId, state.revision, ordered, composed)
+        return PlayerNameplateSnapshot(playerId, state.revision, java.util.List.copyOf(ordered), composed)
     }
 
     private fun validate(layer: NameplateLayer): NameplateRejectionReason? {

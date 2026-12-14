@@ -245,6 +245,12 @@ sealed class PacketDisplay protected constructor(
         if (hiddenFrom.add(playerId) || changed) owner.visibilityChanged()
     }
 
+    internal fun clearAudienceOverride(playerId: UUID) {
+        owner.checkThread()
+        val changed = visibleTo.remove(playerId)
+        if (hiddenFrom.remove(playerId) || changed) owner.visibilityChanged()
+    }
+
     internal fun clearAudienceOverrides() { owner.checkThread(); if (visibleTo.isNotEmpty() || hiddenFrom.isNotEmpty()) owner.visibilityChanged(); visibleTo = mutableSetOf(); hiddenFrom = mutableSetOf() }
 
     fun remove() {

@@ -6,128 +6,92 @@ import com.velocitypowered.api.scheduler.TaskStatus
 import ru.arc.core.ScheduledTask
 import ru.arc.core.TaskScheduler
 import ru.arc.core.TickConstants
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
-/** Velocity [TaskScheduler] — sync on proxy main thread. */
+/** Velocity may start or complete a callback before its native schedule() returns. */
 class VelocityTaskScheduler(
     private val server: ProxyServer,
     private val plugin: Any,
 ) : TaskScheduler {
+    private val tasks = linkedSetOf<Adapter>()
+    private var nextId = 0
 
-    private val tasks = CopyOnWriteArrayList<Adapter>()
-    private val idGen = AtomicInteger()
+    override fun runAsync(task: Runnable): ScheduledTask = runSync(task)
 
-    override fun runAsync(task: Runnable): ScheduledTask =
-        trackOneShot({ wrapped -> server.scheduler.buildTask(plugin, wrapped).schedule() }, task)
-
-    override fun runSync(task: Runnable): ScheduledTask =
-        trackOneShot({ wrapped -> server.scheduler.buildTask(plugin, wrapped).schedule() }, task)
+    override fun runSync(task: Runnable): ScheduledTask = scheduleMillis(null, null, task)
 
     override fun runLater(delayTicks: Long, task: Runnable): ScheduledTask =
-        trackOneShot(
-            { wrapped ->
-                server.scheduler
-                    .buildTask(plugin, wrapped)
-                    .delay(delayTicks * TickConstants.TICK_MS, TimeUnit.MILLISECONDS)
-                    .schedule()
-            },
-            task,
-        )
+        scheduleMillis(delayTicks * TickConstants.TICK_MS, null, task)
 
     override fun runLaterAsync(delayTicks: Long, task: Runnable): ScheduledTask = runLater(delayTicks, task)
 
     override fun runTimer(delayTicks: Long, periodTicks: Long, task: Runnable): ScheduledTask =
-        trackRepeating(
-            server.scheduler
-                .buildTask(plugin, task)
-                .delay(delayTicks * TickConstants.TICK_MS, TimeUnit.MILLISECONDS)
-                .repeat(periodTicks * TickConstants.TICK_MS, TimeUnit.MILLISECONDS)
-                .schedule(),
-        )
+        scheduleMillis(delayTicks * TickConstants.TICK_MS, periodTicks * TickConstants.TICK_MS, task)
 
     override fun runTimerAsync(delayTicks: Long, periodTicks: Long, task: Runnable): ScheduledTask =
         runTimer(delayTicks, periodTicks, task)
 
     override fun cancelAll() {
-        tasks.forEach { it.cancelTaskOnly() }
-        tasks.clear()
+        // Invalidate all callbacks before native cancellation can reenter this scheduler.
+        val pending = synchronized(tasks) { tasks.mapNotNull { it.markCancelled() }.also { tasks.clear() } }
+        pending.forEach { it.cancel() }
     }
 
-    internal fun trackedCount(): Int = tasks.size
+    internal fun trackedCount(): Int = synchronized(tasks) { tasks.size }
+    internal fun trackedCount(subtick: Boolean): Int = synchronized(tasks) { tasks.count { it.subtick == subtick } }
 
-    private fun trackOneShot(
-        schedule: (Runnable) -> VelocityScheduledTaskHandle,
-        task: Runnable,
-    ): ScheduledTask {
-        val registration = OneShotRegistration()
-        val wrapped =
-            Runnable {
-                try {
-                    task.run()
-                } finally {
-                    registration.onComplete()
-                }
+    internal fun scheduleMillis(delay: Long?, period: Long?, task: Runnable, subtick: Boolean = false): ScheduledTask {
+        // Register first. No native scheduler call or user code runs while holding the registry lock.
+        val adapter = synchronized(tasks) { Adapter(++nextId, subtick).also(tasks::add) }
+        val wrapped = Runnable {
+            if (adapter.cancelled) return@Runnable
+            try {
+                task.run()
+            } finally {
+                if (period == null) synchronized(tasks) { tasks.remove(adapter) }
             }
-        val handle = schedule(wrapped)
-        val adapter = Adapter(idGen.incrementAndGet(), handle, ::untrack)
-        tasks.add(adapter)
-        registration.register(adapter)
+        }
+        try {
+            var builder = server.scheduler.buildTask(plugin, wrapped)
+            if (delay != null) builder = builder.delay(delay, TimeUnit.MILLISECONDS)
+            if (period != null) builder = builder.repeat(period, TimeUnit.MILLISECONDS)
+            adapter.attach(builder.schedule())
+        } catch (failure: Throwable) {
+            synchronized(tasks) { tasks.remove(adapter) }
+            throw failure
+        }
         return adapter
     }
 
-    private fun trackRepeating(handle: VelocityScheduledTaskHandle): ScheduledTask {
-        val adapter = Adapter(idGen.incrementAndGet(), handle, ::untrack)
-        tasks.add(adapter)
-        return adapter
-    }
+    private inner class Adapter(override val id: Int, val subtick: Boolean) : ScheduledTask {
+        @Volatile var cancelled = false
+            private set
+        private var delegate: VelocityScheduledTaskHandle? = null
 
-    private fun untrack(adapter: Adapter) {
-        tasks.remove(adapter)
-    }
-
-    private class OneShotRegistration {
-        private var adapter: Adapter? = null
-        private var completed = false
-
-        fun register(value: Adapter) {
-            adapter = value
-            if (completed) {
-                value.detach()
+        fun attach(handle: VelocityScheduledTaskHandle) {
+            val cancelNow = synchronized(tasks) {
+                delegate = handle
+                cancelled
             }
-        }
-
-        fun onComplete() {
-            completed = true
-            adapter?.detach()
-        }
-    }
-
-    private class Adapter(
-        override val id: Int,
-        private val delegate: VelocityScheduledTaskHandle,
-        private val removeFromRegistry: (Adapter) -> Unit,
-    ) : ScheduledTask {
-        @Volatile
-        private var detached = false
-
-        fun detach() {
-            if (detached) return
-            detached = true
-            removeFromRegistry(this)
+            if (cancelNow) handle.cancel()
         }
 
         override val isCancelled: Boolean
-            get() = delegate.status() == TaskStatus.CANCELLED
+            get() = cancelled || delegate?.status() == TaskStatus.CANCELLED
 
-        override fun cancel() {
-            delegate.cancel()
-            detach()
+        /** Called under the registry lock. A handle published later is cancelled by attach(). */
+        fun markCancelled(): VelocityScheduledTaskHandle? {
+            if (cancelled) return null
+            cancelled = true
+            return delegate
         }
 
-        fun cancelTaskOnly() {
-            delegate.cancel()
+        override fun cancel() {
+            val handle = synchronized(tasks) {
+                tasks.remove(this)
+                markCancelled()
+            }
+            handle?.cancel()
         }
     }
 }

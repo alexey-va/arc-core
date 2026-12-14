@@ -113,7 +113,9 @@ class PaperPacketDisplays internal constructor(
     private val captureParticipants = ConcurrentHashMap.newKeySet<PacketDisplayCaptureParticipant>()
     internal var closed = false
         private set
+    // Only observed connections own an epoch. A late chunk event cannot recreate a quit viewer.
     private val viewerEpochs = mutableMapOf<UUID, Long>()
+    private var nextViewerEpoch = 0L
     private var capture: CompletableFuture<Unit>? = null
     internal var visibilityRevision = 0L
         private set
@@ -230,7 +232,7 @@ class PaperPacketDisplays internal constructor(
             current.audienceById[viewer.id] = viewer
             current.passengerSnapshots[viewer.entityId] = viewer.passengerEntityIds
             current.liveVehiclesByWorld.getOrPut(viewer.worldId, ::hashSetOf).add(viewer.entityId)
-            current.epochs[viewer.id] = viewerEpochs[viewer.id] ?: 0L
+            current.epochs[viewer.id] = viewerEpochs.getOrPut(viewer.id) { ++nextViewerEpoch }
         })
         for (participant in captureParticipants) {
             yieldAll(participant.captureSteps(current.audience))
@@ -238,7 +240,8 @@ class PaperPacketDisplays internal constructor(
         }
         // Fence private state before frames, including any yields during frame capture.
         val visibility = visibilityRevision
-        yieldAll(captureFrameSteps(current))
+        // Participants still reconcile native controls and disconnected viewers still retire.
+        if (current.audience.isNotEmpty()) yieldAll(captureFrameSteps(current))
         for (id in viewers.keys) {
             if (id !in current.audienceById) forgetViewer(id)?.let(admissions::add)
             yield(Unit)
@@ -344,7 +347,7 @@ class PaperPacketDisplays internal constructor(
             if (visibilityBatchSize != 0) yield(Unit)
         }
         // Camera/AFK, connection and replay checks stay live even when static visibility is reused.
-        if (!audience.isCurrent(viewer) || visibility != visibilityRevision || epoch != (viewerEpochs[viewer.id] ?: 0L)) { yield(Unit); return@sequence }
+        if (!audience.isCurrent(viewer) || visibility != visibilityRevision || epoch != viewerEpochs[viewer.id]) { yield(Unit); return@sequence }
         if (desired.isEmpty() && previous == null) {
             resetChunks.remove(viewer.id); resetViewers.remove(viewer.id)
             yield(Unit); return@sequence
@@ -374,7 +377,8 @@ class PaperPacketDisplays internal constructor(
     private fun resetChunk(player: Player, chunkKey: Long) {
         if (!closed) {
             val id = player.uniqueId
-            viewerEpochs[id] = (viewerEpochs[id] ?: 0L) + 1
+            if (id !in viewerEpochs) return
+            viewerEpochs[id] = ++nextViewerEpoch
             if (viewers.containsKey(id)) resetChunks.getOrPut(id, ::mutableSetOf).add(chunkKey)
         }
     }
@@ -388,13 +392,14 @@ class PaperPacketDisplays internal constructor(
     private fun resetViewer(player: Player) {
         if (closed) return
         val id = player.uniqueId
-        viewerEpochs[id] = (viewerEpochs[id] ?: 0L) + 1
+        if (id !in viewerEpochs) return
+        viewerEpochs[id] = ++nextViewerEpoch
         resetViewers.add(id)
     }
 
     @EventHandler
     fun onQuit(event: PlayerQuitEvent) {
-        resetViewer(event.player)
+        viewerEpochs.remove(event.player.uniqueId)
         forgetViewer(event.player.uniqueId)
         transport.forget(event.player)
     }
@@ -524,6 +529,8 @@ internal object BukkitPacketDisplayAudience : PacketDisplayAudienceSource {
         // the incomplete sweep and retries; no partially captured audience is published.
         for (player in Bukkit.getOnlinePlayers()) {
             yieldAll(captureCarrierSteps(player) { carrier ->
+                // The live online iterator can outlast this connection while tracking yields.
+                if (!player.isOnline) return@captureCarrierSteps
                 val eye = player.eyeLocation
                 val direction = eye.direction
                 // Paper's sent-chunk snapshot is one indivisible native getter.

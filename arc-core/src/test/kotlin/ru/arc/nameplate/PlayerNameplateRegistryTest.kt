@@ -33,6 +33,25 @@ class PlayerNameplateRegistryTest : FreeSpec({
         PlainTextComponentSerializer.plainText().serialize(snapshot.content) shouldBe "Дуэлянт\n20 ❤\nВ бою"
     }
 
+    "immutable snapshots are reused until any of the target rows changes" {
+        val registry = PlayerNameplateRegistry()
+        val row = NameplateLayer(health, 100, Component.text("20"))
+        registry.upsert(player, row)
+        registry.upsert(player, NameplateLayer(role, 200, Component.text("Rank")))
+        val first = registry.snapshot(player)!!
+        registry.upsert(player, row)
+        (registry.snapshot(player) === first) shouldBe true
+        runCatching { (first.layers as MutableList).clear() }.isFailure shouldBe true
+        registry.clearOwner("arcranks")
+        val second = registry.snapshot(player)!!
+        second.layers shouldBe listOf(row)
+        first.layers.size shouldBe 2
+        registry.upsert(player, NameplateLayer(role, 200, Component.text("New")))
+        registry.snapshot(player)!!.layers.size shouldBe 2
+        registry.remove(player, health)
+        registry.snapshot(player)!!.layers.single().key shouldBe role
+    }
+
     "row styles remain isolated during composition" {
         val registry = PlayerNameplateRegistry()
         registry.upsert(

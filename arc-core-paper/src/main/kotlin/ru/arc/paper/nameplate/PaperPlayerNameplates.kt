@@ -1,5 +1,6 @@
 package ru.arc.paper.nameplate
 
+import org.bukkit.Location
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.HandlerList
@@ -36,6 +37,7 @@ class PaperPlayerNameplates private constructor(
     private val displays: PaperNameplateDisplayFactory,
     private val visibility: PaperNameplateVisibilityPolicy,
     private val viewerContent: PaperNameplateViewerContent?,
+    private val nearbyOnly: Boolean = false,
 ) : Listener, AutoCloseable {
     private data class RenderedNameplate(
         var revision: Long,
@@ -71,7 +73,22 @@ class PaperPlayerNameplates private constructor(
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onQuit(event: PlayerQuitEvent) {
-        detach(event.player.uniqueId)
+        // Remove private grants while we still have the departing Player. The next sweep
+        // cannot hide a shared variant from a viewer who has already disconnected.
+        val viewer = event.player
+        val id = viewer.uniqueId
+        val failures = mutableListOf<Pair<UUID, Throwable>>()
+        fun revoke(target: UUID, audience: MutableSet<UUID>, display: PaperNameplateDisplay) {
+            if (target != id && audience.remove(id)) {
+                runCatching { display.hide(viewer) }.onFailure { failures.add(target to it) }
+            }
+        }
+        rendered.forEach { (target, row) -> revoke(target, row.visibleViewers, row.display) }
+        viewerRendered.forEach { (target, variants) ->
+            variants.forEach { revoke(target, it.visibleViewers, it.display) }
+        }
+        failures.forEach { (target, failure) -> handleFailure(target, failure) }
+        detach(id)
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -132,15 +149,19 @@ class PaperPlayerNameplates private constructor(
         val targetIds = registry.targetIds()
         reportedFailures.retainAll(targetIds)
         ((rendered.keys + viewerRendered.keys) - targetIds).forEach(::detach)
+        // One position per viewer, in server order. Keep the 16-variant ordering deterministic.
+        val nearby = if (nearbyOnly && targetIds.isNotEmpty()) {
+            plugin.server.onlinePlayers.groupBy({ it.world.uid }, { it to it.location })
+        } else null
         targetIds.forEach { playerId ->
             val snapshot = registry.snapshot(playerId) ?: return@forEach
-            runCatching { reconcile(snapshot) }
+            runCatching { reconcile(snapshot, nearby) }
                 .onSuccess { reportedFailures.remove(playerId) }
                 .onFailure { failure -> handleFailure(playerId, failure) }
         }
     }
 
-    private fun reconcile(snapshot: PlayerNameplateSnapshot) {
+    private fun reconcile(snapshot: PlayerNameplateSnapshot, nearby: Map<UUID, List<Pair<Player, Location>>>?) {
         val target = plugin.server.getPlayer(snapshot.playerId)
         if (target == null || !target.isOnline || target.isDead) {
             detach(snapshot.playerId)
@@ -148,7 +169,7 @@ class PaperPlayerNameplates private constructor(
         }
 
         viewerContent?.let {
-            reconcileViewerScoped(snapshot, target, it)
+            reconcileViewerScoped(snapshot, target, it, nearby)
             return
         }
 
@@ -181,16 +202,33 @@ class PaperPlayerNameplates private constructor(
         current.visibleViewers.retainAll(onlineViewerIds)
     }
 
+    private inline fun candidates(target: Player, nearby: Map<UUID, List<Pair<Player, Location>>>?, visit: (Player) -> Unit) {
+        if (nearby == null) {
+            plugin.server.onlinePlayers.forEach(visit)
+            return
+        }
+        val origin = target.location
+        val limit = options.maxDistance * options.maxDistance
+        for ((viewer, position) in nearby[target.world.uid].orEmpty()) {
+            if (origin.distanceSquared(position) <= limit) visit(viewer)
+        }
+    }
+
     private fun reconcileViewerScoped(snapshot: PlayerNameplateSnapshot, target: Player,
-        content: PaperNameplateViewerContent) {
+        content: PaperNameplateViewerContent, nearby: Map<UUID, List<Pair<Player, Location>>>?) {
         val desired = linkedMapOf<Component, MutableMap<UUID, Player>>()
-        plugin.server.onlinePlayers.forEach { viewer ->
-            if (!visibility.canView(viewer, target)) return@forEach
-            val component = content.render(viewer, target, snapshot.content) ?: return@forEach
-            if (component !in desired && desired.size >= MAX_VIEWER_VARIANTS) return@forEach
+        candidates(target, nearby) { viewer ->
+            if (!visibility.canView(viewer, target)) return@candidates
+            val component = content.render(viewer, target, snapshot.content) ?: return@candidates
+            if (component !in desired && desired.size >= MAX_VIEWER_VARIANTS) return@candidates
             desired.getOrPut(component) { linkedMapOf() }[viewer.uniqueId] = viewer
         }
+        if (desired.isEmpty() && target.uniqueId !in viewerRendered) return
         val variants = viewerRendered.getOrPut(target.uniqueId) { mutableListOf() }
+        // Privacy and content were recomputed above. Only skip the unchanged display diff.
+        if (variants.size == desired.size && variants.all {
+                desired[it.content]?.keys == it.visibleViewers && it.display.isAttachedTo(target)
+            }) return
         val unused = variants.toMutableList()
         val assignments = desired.map { (component, audience) ->
             val current = unused.firstOrNull { it.content == component && it.display.isAttachedTo(target) }
@@ -255,6 +293,22 @@ class PaperPlayerNameplates private constructor(
 
     companion object {
         private const val MAX_VIEWER_VARIANTS = 16
+
+        /**
+         * Viewer-specific content limited to the target world and [PaperNameplateOptions.maxDistance].
+         * This prefilter never grants visibility. The supplied policy still checks each candidate
+         * against live privacy, gameplay and line-of-sight rules on every reconciliation.
+         */
+        fun openNearbyViewerScoped(
+            plugin: Plugin,
+            registry: PlayerNameplateRegistry,
+            options: PaperNameplateOptions,
+            scheduler: TaskScheduler,
+            displays: PaperNameplateDisplayFactory,
+            visibility: PaperNameplateVisibilityPolicy,
+            content: PaperNameplateViewerContent,
+        ): PaperPlayerNameplates = PaperPlayerNameplates(plugin, registry, options, scheduler, displays,
+            visibility, content, nearbyOnly = true).also(PaperPlayerNameplates::start)
 
         /** Opt-in viewer content; legacy [open] callers retain their single-display behavior. */
         fun openViewerScoped(

@@ -42,6 +42,22 @@ class PaperPacketNpcsTest : FreeSpec({
     beforeSpec { PacketEvents.setAPI(TestPacketEventsApi()) }
     afterSpec { PacketEvents.setAPI(previousApi) }
 
+    "an empty audience skips actor frames and the next viewer still receives the current actor" {
+        MockBukkitTestRuntime.open().use {
+            NpcFixture().use { f ->
+                val actor = f.spawn()
+                val id = f.world.uid
+                f.audience.values = emptyList()
+                every { f.world.uid } throws AssertionError("No actor frame should read the world without viewers")
+                f.refresh()
+                every { f.world.uid } returns id
+                f.audience.values = listOf(f.viewer)
+                f.refresh()
+                f.backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().single().entityId shouldBe actor.entityId
+            }
+        }
+    }
+
     "viewer entrance departure range chunks worlds and connection replacement reconcile current actor" {
         MockBukkitTestRuntime.open().use {
             NpcFixture().use { f ->

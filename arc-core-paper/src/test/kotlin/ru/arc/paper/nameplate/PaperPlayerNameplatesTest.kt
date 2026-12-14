@@ -7,6 +7,7 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.entity.Player
+import org.bukkit.event.player.PlayerQuitEvent
 import ru.arc.core.BukkitTaskScheduler
 import ru.arc.nameplate.NameplateLayer
 import ru.arc.nameplate.NameplateLayerKey
@@ -99,6 +100,51 @@ class PaperPlayerNameplatesTest : FreeSpec({
         nameplates.close()
     }
 
+    "nearby scoped plates filter world and distance before checking live privacy" {
+        val world = paper.addSimpleWorld("nearby")
+        val elsewhere = paper.addSimpleWorld("elsewhere")
+        val target = paper.addPlayer("Target")
+        val viewer = paper.addPlayer("Viewer")
+        val other = paper.addPlayer("Other")
+        target.teleport(Location(world, 0.0, 64.0, 0.0))
+        viewer.teleport(Location(world, 32.0, 64.0, 0.0))
+        other.teleport(Location(elsewhere, 0.0, 64.0, 0.0))
+        val registry = PlayerNameplateRegistry()
+        registry.upsert(target.uniqueId, NameplateLayer(NameplateLayerKey("clans", "row"), 0, Component.text("Clan")))
+        val displays = RecordingPaperNameplateDisplayFactory()
+        val checked = mutableSetOf<UUID>()
+        var allowed = true
+        val policy = PaperNameplateVisibilityPolicy { candidate, subject ->
+            checked.add(candidate.uniqueId)
+            allowed && candidate != subject
+        }
+        val content = PaperNameplateViewerContent { _, _, common -> common }
+        val options = PaperNameplateOptions(maxDistance = 32.0)
+        PaperPlayerNameplates.openNearbyViewerScoped(plugin, registry, options, BukkitTaskScheduler(plugin),
+            displays, policy, content).use { names ->
+            names.refreshNow()
+            checked shouldBe setOf(target.uniqueId, viewer.uniqueId)
+            names.visibleViewerCount shouldBe 1
+            names.refreshNow()
+            displays.records.size shouldBe 1
+            allowed = false
+            names.refreshNow()
+            names.visibleViewerCount shouldBe 0
+            allowed = true
+            viewer.teleport(Location(world, 32.01, 64.0, 0.0))
+            checked.clear()
+            names.refreshNow()
+            checked shouldBe setOf(target.uniqueId)
+            names.visibleViewerCount shouldBe 0
+        }
+        // Existing custom policies may intentionally allow cross-world and distant audiences.
+        PaperPlayerNameplates.openViewerScoped(plugin, registry, options, BukkitTaskScheduler(plugin),
+            displays, policy, content).use { names ->
+            names.refreshNow()
+            names.visibleViewerCount shouldBe 2
+        }
+    }
+
     "viewer content shares equal variants and moves private audiences without stale content" {
         val target = paper.addPlayer("Target")
         val ally = paper.addPlayer("Ally")
@@ -127,6 +173,32 @@ class PaperPlayerNameplatesTest : FreeSpec({
         displays.records.count { !it.closed } shouldBe 1
         nameplates.close()
         displays.records.all { it.closed } shouldBe true
+    }
+
+    "a quit revokes the old shared variant before the same viewer can return with new permissions" {
+        val target = paper.addPlayer("Target")
+        val leaving = paper.addPlayer("Leaving")
+        val staying = paper.addPlayer("Staying")
+        val registry = PlayerNameplateRegistry()
+        registry.upsert(target.uniqueId,
+            NameplateLayer(NameplateLayerKey("clans", "identity"), 0, Component.text("[CLAN]")))
+        val displays = RecordingPaperNameplateDisplayFactory()
+        var allied = true
+        val owner = PaperPlayerNameplates.openNearbyViewerScoped(plugin, registry, PaperNameplateOptions(),
+            BukkitTaskScheduler(plugin), displays, PaperNameplateVisibilityPolicy { viewer, subject -> viewer != subject },
+            PaperNameplateViewerContent { viewer, _, _ ->
+                Component.text(if (viewer == leaving && !allied) "stranger" else "ally")
+            })
+        owner.refreshNow()
+        val shared = displays.records.single()
+        shared.shownTo shouldBe setOf(leaving.uniqueId, staying.uniqueId)
+        owner.onQuit(PlayerQuitEvent(leaving, Component.empty(), PlayerQuitEvent.QuitReason.DISCONNECTED))
+        shared.shownTo shouldBe setOf(staying.uniqueId)
+        allied = false
+        owner.refreshNow()
+        displays.records.single { plain(it.contents.last()) == "ally" }.shownTo shouldBe setOf(staying.uniqueId)
+        displays.records.single { plain(it.contents.last()) == "stranger" }.shownTo shouldBe setOf(leaving.uniqueId)
+        owner.close()
     }
 
     "viewer content can hide a claimed target without creating displays" {

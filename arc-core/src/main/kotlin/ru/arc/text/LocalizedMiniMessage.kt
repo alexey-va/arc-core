@@ -41,6 +41,9 @@ class LocalizedMiniMessage(
     private val miniMessage: MiniMessage = MiniMessage.miniMessage(),
 ) {
     private val catalogs = catalogs.mapKeys { (locale, _) -> normalize(locale) }
+    // A custom parser can inject tags or resolve dynamic prefix content. Preserve its full path.
+    private val standardParser = miniMessage === MiniMessage.miniMessage()
+    @Volatile private var cachedPrefix: Pair<String, TagResolver>? = null
 
     init {
         require(this.catalogs.isNotEmpty()) { "At least one locale catalog is required" }
@@ -141,6 +144,7 @@ class LocalizedMiniMessage(
     }
 
     private fun deserialize(raw: String, localeTag: String?, values: Map<String, Component>): Component {
+        if (values.isEmpty()) return deserialize(raw, localeTag, TagResolver.empty())
         val builder = TagResolver.builder()
         values.forEach { (name, component) ->
             validatePlaceholderName(name)
@@ -171,13 +175,18 @@ class LocalizedMiniMessage(
     }
 
     private fun deserialize(raw: String, localeTag: String?, values: TagResolver): Component {
+        if (standardParser && !raw.contains("<prefix", ignoreCase = true)) {
+            return if (values === TagResolver.empty()) miniMessage.deserialize(raw) else miniMessage.deserialize(raw, values)
+        }
         val prefixRaw = select(localeTag).scalar(prefixPath)?.takeIf(String::isNotBlank)
             ?: fallback().scalar(prefixPath)?.takeIf(String::isNotBlank)
             ?: ""
-        val builder = TagResolver.builder()
-            .resolver(Placeholder.component("prefix", miniMessage.deserialize(prefixRaw)))
-            .resolver(values)
-        return miniMessage.deserialize(raw, builder.build())
+        val prefix = cachedPrefix?.takeIf { it.first == prefixRaw }?.second
+            ?: Placeholder.component("prefix", miniMessage.deserialize(prefixRaw)).also {
+                if (standardParser) cachedPrefix = prefixRaw to it
+            }
+        return if (values === TagResolver.empty()) miniMessage.deserialize(raw, prefix)
+        else miniMessage.deserialize(raw, prefix, values)
     }
 
     private fun select(localeTag: String?): LocaleCatalog {
