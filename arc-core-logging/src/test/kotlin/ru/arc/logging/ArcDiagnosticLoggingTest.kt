@@ -80,9 +80,10 @@ class ArcDiagnosticLoggingTest : FreeSpec({
             logger.error("storage broke", IllegalStateException("original-cause"))
             logger.info("ARC_RUNTIME event=plugin-ready component=arc-farms outcome=ok")
             fixture.context.getLogger("third.party.Plugin").info("unrelated-third-party")
-            handle.close()
-            handle.close()
+            // The native async file appender must consume the earlier records while its filter is installed.
             fixture.awaitMain("unrelated-third-party")
+            handle.close()
+            handle.close()
             val main = Files.readString(fixture.main)
             main shouldNotContain "generated_at_ms=42"
             main shouldContain "state=down"
@@ -109,8 +110,8 @@ class ArcDiagnosticLoggingTest : FreeSpec({
             fixture.context.configuration = fixture.configuration("replacement.log")
             fixture.context.getLogger("ArcCore").info(HEALTHY.replace("42", "44"))
             fixture.context.getLogger("ArcCore").warn("reconfigured-warning")
-            handle.close()
             fixture.awaitMain("reconfigured-warning", fixture.logs.resolve("replacement.log"))
+            handle.close()
             val diagnostic = Files.readString(fixture.logs.resolve("arc-debug.log"))
             diagnostic.split("isolated-before").size shouldBe 2
             diagnostic shouldContain "generated_at_ms=44"
@@ -134,8 +135,8 @@ class ArcDiagnosticLoggingTest : FreeSpec({
             try {
                 logger.info("ARCFARMS_DEBUG event=jul-bridge columns=42")
                 logger.warning("jul-warning-preserved")
-                handle.close()
                 fixture.awaitMain("jul-warning-preserved")
+                handle.close()
                 Files.readString(fixture.main) shouldNotContain "event=jul-bridge"
                 Files.readString(fixture.logs.resolve("arc-debug.log")) shouldContain "event=jul-bridge"
             } finally {

@@ -407,8 +407,9 @@ class PlayerTelemetryStoreTest : FunSpec({
         ackSnapshotTaken.await(3, TimeUnit.SECONDS) shouldBe true
         store.offer(event()) shouldBe true
         releaseAckSnapshot.countDown()
-        await { outboxRef.get().stats().eventCount == 2L }
-        store.health().durableEvents shouldBe 2L
+        // A file commit is visible just before the journal thread publishes its counters.
+        await { outboxRef.get().stats().eventCount == 2L && store.health().durableEvents == 2L }
+        store.health().deliveredEventsSinceStart shouldBe 1L
 
         releasePrune.countDown()
         await { insertCalls.get() >= 2 }
