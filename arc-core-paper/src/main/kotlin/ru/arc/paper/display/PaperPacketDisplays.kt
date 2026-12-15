@@ -311,6 +311,9 @@ class PaperPacketDisplays internal constructor(
         if (fresh != null) {
             val groupVisibility = hashMapOf<PacketDisplayAudienceGroup, Boolean>()
             var visibilityBatchSize = 0
+            var lastChunk = 0L
+            var lastChunkSent = false
+            var chunkChecked = false
             for ((display, frame) in scene.entries) {
                 val targetId = display.attachmentTargetId
                 val entityTargetId = display.attachmentEntityTargetId
@@ -326,14 +329,27 @@ class PaperPacketDisplays internal constructor(
                     (entityTargetId == viewer.id || (viewer.id in nativeCarrier.trackedBy && viewer.player.canSee(nativeCarrier.entity)))
                 else if (packetCarrier != null) packetLease != null else targetId == null || targetId == viewer.id ||
                     (carrier != null && audience.isCurrent(carrier) && viewer.id in carrier.trackedBy && viewer.player.canSee(carrier.player))
-                if (carrierVisible && frame.chunkKey in viewer.sentChunks && display.visibleTo(viewer, frame)) {
-                    val group = display.audienceGroup
-                    if (group != null && group !in groupVisibility) {
-                        if (visibilityBatchSize != 0) { visibilityBatchSize = 0; yield(Unit) }
-                        groupVisibility[group] = group.allows(viewer.player)
-                        nativeCheck = true
+                // Adjacent parts often share a chunk. Never reuse a lookup across a yield or native check.
+                if (visibilityBatchSize == 0) chunkChecked = false
+                if (carrierVisible) {
+                    val key = frame.chunkKey
+                    if (!chunkChecked || lastChunk != key) {
+                        chunkChecked = true
+                        lastChunk = key
+                        lastChunkSent = key in viewer.sentChunks
                     }
-                    if (group == null || groupVisibility[group] == true) {
+                }
+                if (carrierVisible && lastChunkSent && display.visibleTo(viewer, frame)) {
+                    val group = display.audienceGroup
+                    val allowed = if (group == null) true else {
+                        val known = groupVisibility[group]
+                        if (known != null) known else {
+                            if (visibilityBatchSize != 0) { visibilityBatchSize = 0; yield(Unit) }
+                            nativeCheck = true
+                            group.allows(viewer.player).also { groupVisibility[group] = it }
+                        }
+                    }
+                    if (allowed) {
                         fresh.add(if (packetLease == null) frame else frame.copy(attachmentLease = packetLease))
                         frame.attachmentVehicleId?.let { vehicleId ->
                             desiredPassengers.getOrPut(vehicleId, ::arrayListOf).add(frame.entityId)
@@ -358,9 +374,10 @@ class PaperPacketDisplays internal constructor(
             previous.connection.closeAsync().also { admissions.add(it); track(it) }
         }
         // These collections are detached and never mutated after handoff. Sorting/copies/merge run on Netty.
+        val liveVehicles = current.liveVehiclesByWorld[viewer.worldId].orEmpty()
         connection.submitViewAsync(desired, viewer.view, resetChunks.remove(viewer.id).orEmpty(),
             resetViewers.remove(viewer.id) || (previous != null && previous.worldId != viewer.worldId),
-            desiredPassengers, nativePassengers, current.liveVehiclesByWorld[viewer.worldId].orEmpty() + desiredPassengers.keys)
+            desiredPassengers, nativePassengers, if (desiredPassengers.isEmpty()) liveVehicles else liveVehicles + desiredPassengers.keys)
             .also { admissions.add(it); track(it) }
         val reusable = if (scene.reusableVisibility && scene.revision == sceneRevision)
             cached ?: CachedVisibility(scene, viewer, epoch, desired) else null

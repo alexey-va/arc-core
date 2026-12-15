@@ -351,6 +351,9 @@ class PaperPacketDisplaysTest : FreeSpec({
                 calls.values.toSet() shouldBe setOf(2)
                 transport.forPlayer(player).last().frames.size shouldBe 21
                 transport.forPlayer(observer).last().frames.map { it.entityId } shouldBe public.map { it.entityId }
+                val live = transport.forPlayer(player).last().liveVehicles
+                live shouldBe setOf(player.entityId, observer.entityId)
+                (transport.forPlayer(observer).last().liveVehicles === live) shouldBe true
                 card.hideFrom(player)
                 public.first().teleport(Location(world, 2.0, 64.0, 1.0))
                 displays.refreshFully()
@@ -374,6 +377,8 @@ class PaperPacketDisplaysTest : FreeSpec({
                 audience.values = listOf(viewer(player, world.uid, x = 1000.0))
                 displays.refreshFully()
                 calls shouldBe before
+                transport.forPlayer(player).last().liveVehicles shouldBe setOf(player.entityId)
+                live shouldBe setOf(player.entityId, observer.entityId)
 
                 group.close()
                 group.close()
@@ -708,6 +713,7 @@ class PaperPacketDisplaysTest : FreeSpec({
                 val first = transport.forPlayer(observer).last()
                 first.passengers shouldBe mapOf(900 to parts.map { it.entityId })
                 first.nativePassengers shouldBe mapOf(900 to listOf(rider.entityId))
+                first.liveVehicles shouldBe setOf(observer.entityId, 900)
                 first.frames.map { it.y } shouldBe List(3) { 65.44375 }
                 verify(exactly = 1) { horse.getTrackedBy() }
 
@@ -916,6 +922,7 @@ private class RecordingConnection : PacketDisplayConnection {
         val resetAll: Boolean,
         val passengers: Map<Int, List<Int>>,
         val nativePassengers: Map<Int, List<Int>>,
+        val liveVehicles: Set<Int>?,
     )
     override val identity: Any = Any()
     var lastView: PacketDisplayView? = null
@@ -936,6 +943,6 @@ private class RecordingConnection : PacketDisplayConnection {
         nativePassengerSnapshots: Map<Int, List<Int>>,
         liveVehicleIds: Set<Int>?,
     ) {
-        frames += Frame(desired, resetChunks, resetAll, desiredPassengers, nativePassengerSnapshots)
+        frames += Frame(desired, resetChunks, resetAll, desiredPassengers, nativePassengerSnapshots, liveVehicleIds)
     }
 }

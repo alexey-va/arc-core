@@ -15,9 +15,13 @@ class PaperMetricsCollector(
     fun fastSnapshot(): List<MetricPoint> =
         buildList {
             val tps = server.tps
-            add(tpsPoint("1m", tps.getOrElse(0) { 20.0 }))
-            add(tpsPoint("5m", tps.getOrElse(1) { 20.0 }))
-            add(tpsPoint("15m", tps.getOrElse(2) { 20.0 }))
+            // Purpur prepends a 5-second window to Paper's three minute windows.
+            val hasFiveSecondWindow = tps.size == 4
+            val minuteOffset = if (hasFiveSecondWindow) 1 else 0
+            if (hasFiveSecondWindow) add(tpsPoint("5s", tps[0]))
+            add(tpsPoint("1m", tps.getOrElse(minuteOffset) { 20.0 }))
+            add(tpsPoint("5m", tps.getOrElse(minuteOffset + 1) { 20.0 }))
+            add(tpsPoint("15m", tps.getOrElse(minuteOffset + 2) { 20.0 }))
             add(point("arc_players_online", "Online players", server.onlinePlayers.size.toDouble()))
             add(point("arc_players_max", "Configured maximum players", server.maxPlayers.toDouble()))
             add(point("arc_worlds_loaded", "Loaded worlds", server.worlds.size.toDouble()))

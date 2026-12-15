@@ -3,6 +3,8 @@ package ru.arc.paper.display
 import com.github.retrooper.packetevents.protocol.item.ItemStack as PacketItemStack
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.shouldBe
+import io.papermc.paper.event.packet.PlayerChunkLoadEvent
+import io.papermc.paper.event.packet.PlayerChunkUnloadEvent
 import net.kyori.adventure.text.Component
 import org.bukkit.Location
 import org.bukkit.World
@@ -77,6 +79,79 @@ class PaperPacketDisplayBudgetTest : FreeSpec({
             val initial = transport.frames.last()
             refreshTicks() shouldBe 1 // audience, existing-viewer check, submission, completion
             (transport.frames.last() === initial) shouldBe true
+            val closing = displays.closeAsync(); cleanup.drain(closing); work.close()
+        }
+    }
+
+    "a grouped scene rechecks the sent chunk after every yield and shares hits and misses within a batch" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.loadPlugin<TestPaperPlugin>()
+            val world = paper.addSimpleWorld("chunk-batches")
+            val player = paper.addPlayer("Viewer")
+            val scheduler = TestTaskScheduler()
+            val work = BudgetedTaskQueue(LifecycleTaskScope(scheduler), 1, Long.MAX_VALUE)
+            val cleanup = QueueCleanup()
+            val transport = BudgetTransport()
+            val sent = mutableSetOf(0L)
+            val chunks = object : Set<Long> by sent {
+                var reads = 0
+                override fun contains(element: Long): Boolean { reads++; return element in sent }
+            }
+            val viewer = fixedAudience(player, world.uid).capture().single().copy(sentChunks = chunks)
+            val audience = object : TestPacketDisplayAudience() {
+                override fun checkThread() = Unit
+                override fun capture() = listOf(viewer)
+            }
+            val displays = PaperPacketDisplays(plugin, transport, LifecycleTaskScope(TestTaskScheduler()),
+                audience, work, false, cleanup)
+            var calls = 0
+            val group = displays.createAudienceGroup { calls++; true }
+            val handles = List(33) {
+                displays.spawnText(Location(world, 0.0, 64.0, 0.0), Component.empty()).apply { audienceGroup = group }
+            }
+            val sweep = displays.refresh()
+            scheduler.tick(5) // Audience, three frame batches and the first display's native predicate.
+            calls shouldBe 1
+            sent.clear()
+            scheduler.tick() // 16 misses.
+            sent.add(0L)
+            scheduler.tick(5) // 16 hits and admission.
+            sweep.isDone shouldBe true
+            sweep.join()
+            transport.frames.single().map { it.entityId } shouldBe (handles.take(1) + handles.takeLast(16)).map { it.entityId }
+            calls shouldBe 1
+            chunks.reads shouldBe 3
+
+            handles[20].teleport(Location(world, -0.5, 64.0, 0.0))
+            val mixed = displays.refresh()
+            scheduler.tick(15)
+            mixed.isDone shouldBe true
+            mixed.join()
+            transport.frames.last().map { it.entityId } shouldBe handles.filterIndexed { i, _ -> i != 20 }.map { it.entityId }
+            calls shouldBe 2
+
+            val chunk = world.getChunkAt(0, 0)
+            val interrupted = displays.refresh()
+            scheduler.tick(4) // Cached frames, existing viewer, group and first 16-part batch.
+            interrupted.isDone shouldBe false
+            calls shouldBe 3
+            sent.clear()
+            plugin.server.pluginManager.callEvent(PlayerChunkUnloadEvent(chunk, player))
+            scheduler.tick(10)
+            interrupted.isDone shouldBe true
+            interrupted.join()
+            transport.frames.size shouldBe 2 // The old viewer epoch may not publish a partial scene.
+
+            sent.add(0L)
+            plugin.server.pluginManager.callEvent(PlayerChunkLoadEvent(chunk, player))
+            val replay = displays.refresh()
+            scheduler.tick(10)
+            replay.isDone shouldBe true
+            replay.join()
+            transport.frames.size shouldBe 3
+            transport.frames.last() shouldBe transport.frames[1]
+            transport.lastResetChunks shouldBe setOf(0L)
+            calls shouldBe 4
             val closing = displays.closeAsync(); cleanup.drain(closing); work.close()
         }
     }
@@ -524,6 +599,7 @@ private class BudgetTransport : PacketDisplayTransport, PacketDisplayConnection 
     var admission = CompletableFuture.completedFuture<Void>(null)
     var terminal = CompletableFuture.completedFuture<Void>(null)
     val frames = mutableListOf<List<PacketDisplayFrame>>()
+    var lastResetChunks = emptySet<Long>()
     private var next = 0
     override val identity = Any()
     override val isDrained: Boolean get() = drained
@@ -538,6 +614,7 @@ private class BudgetTransport : PacketDisplayTransport, PacketDisplayConnection 
         desiredPassengers: Map<Int,List<Int>>, nativePassengerSnapshots: Map<Int,List<Int>>, liveVehicleIds: Set<Int>?) { frames.add(desired) }
     override fun submitAsync(desired: List<PacketDisplayFrame>, resetChunks: Set<Long>, resetAll: Boolean,
         desiredPassengers: Map<Int,List<Int>>, nativePassengerSnapshots: Map<Int,List<Int>>, liveVehicleIds: Set<Int>?): CompletableFuture<Void> {
+        lastResetChunks = resetChunks
         drained = false; frames.add(desired); return admission.copy()
     }
 }
