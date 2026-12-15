@@ -40,6 +40,27 @@ class PaperOfflinePlayerDataTest : FreeSpec({
         }
     }
 
+    "26.3 reads only the server level's players/data even when legacy files remain" {
+        MockBukkitTestRuntime.open().use {
+            val level = directory()
+            val server = mockk<LevelServer>()
+            every { server.isPrimaryThread } returns true
+            every { server.getLevelDirectory() } returns level
+            every { server.unsafe.mainLevelName } returns "world"
+            every { server.getWorld("world") } returns mockk<World> {
+                every { worldFolder } returns level.resolve("dimensions/minecraft/overworld").toFile()
+            }
+            val source = PaperOfflinePlayerData.capture(server)
+            source.playerDataDirectory shouldBe level.resolve("players/data")
+            Files.exists(source.playerDataDirectory) shouldBe false
+            val player = UUID.randomUUID()
+            writeName(Files.createDirectories(level.resolve("playerdata")), UUID.randomUUID(), "Old")
+            writeName(Files.createDirectories(source.playerDataDirectory), player, "Current")
+            source.listPlayerIds() shouldBe setOf(player)
+            source.names(listOf(player)).names shouldBe mapOf(player to "Current")
+        }
+    }
+
     "large directory inventory retains every valid UUID even when its data is corrupt" {
         val directory = directory()
         val ids = (0 until 4_096).map { UUID(0, it.toLong()) }.toSet()
@@ -130,6 +151,10 @@ class PaperOfflinePlayerDataTest : FreeSpec({
         result.failures.keys shouldBe setOf(deepId)
     }
 })
+
+private interface LevelServer : Server {
+    fun getLevelDirectory(): Path
+}
 
 private fun writeName(directory: Path, id: UUID, name: String) {
     val tag = CompoundBinaryTag.builder()

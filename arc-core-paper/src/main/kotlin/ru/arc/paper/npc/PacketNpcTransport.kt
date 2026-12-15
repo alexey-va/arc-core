@@ -5,9 +5,12 @@ import com.github.retrooper.packetevents.event.PacketListenerAbstract
 import com.github.retrooper.packetevents.event.PacketListenerPriority
 import com.github.retrooper.packetevents.event.PacketReceiveEvent
 import com.github.retrooper.packetevents.event.UserDisconnectEvent
+import com.github.retrooper.packetevents.manager.server.ServerVersion
 import com.github.retrooper.packetevents.protocol.packettype.PacketType
 import com.github.retrooper.packetevents.protocol.player.InteractionHand
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientAttack
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientInteractEntity
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientInteractEntity.InteractAction
 import io.github.retrooper.packetevents.util.SpigotConversionUtil
 import org.bukkit.World
 import org.bukkit.entity.Player
@@ -39,24 +42,34 @@ internal class PacketNpcTransport(
     val ownedIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
     private val listener = object : PacketListenerAbstract(PacketListenerPriority.HIGH) {
         override fun onPacketReceive(event: PacketReceiveEvent) {
-            if (event.packetType != PacketType.Play.Client.INTERACT_ENTITY || event.isCancelled) return
-            val packet = WrapperPlayClientInteractEntity(event)
-            if (packet.entityId !in ownedIds) return
+            if (event.isCancelled) return
+            val entityId: Int
+            val action = when (event.packetType) {
+                PacketType.Play.Client.ATTACK -> {
+                    entityId = WrapperPlayClientAttack(event).entityId
+                    PacketNpcInteraction.ATTACK
+                }
+                PacketType.Play.Client.INTERACT_ENTITY -> {
+                    val packet = WrapperPlayClientInteractEntity(event)
+                    entityId = packet.entityId
+                    when {
+                        packet.action == InteractAction.ATTACK -> PacketNpcInteraction.ATTACK
+                        packet.hand != InteractionHand.MAIN_HAND -> null
+                        // Only legacy servers receive a follow-up INTERACT. On 26.1+ this is the whole gesture.
+                        packet.action == InteractAction.INTERACT_AT && event.serverVersion.isOlderThan(ServerVersion.V_26_1) -> null
+                        else -> PacketNpcInteraction.INTERACT
+                    }
+                }
+                else -> return
+            }
+            if (entityId !in ownedIds) return
             event.isCancelled = true
+            if (action == null) return
             val id = event.user.uuid ?: return
             val connection = connections[id] ?: return
             if (!connection.matches(event.channel)) return
-            val action = when (packet.action) {
-                WrapperPlayClientInteractEntity.InteractAction.ATTACK -> PacketNpcInteraction.ATTACK
-                WrapperPlayClientInteractEntity.InteractAction.INTERACT -> {
-                    if (packet.hand != InteractionHand.MAIN_HAND) return
-                    PacketNpcInteraction.INTERACT
-                }
-                // The client emits INTERACT_AT followed by INTERACT; act exactly once.
-                else -> return
-            }
-            val admittedLease = connection.admitInput(packet.entityId) ?: return
-            input(id, connection, packet.entityId, admittedLease, action)
+            val admittedLease = connection.admitInput(entityId) ?: return
+            input(id, connection, entityId, admittedLease, action)
         }
 
         override fun onUserDisconnect(event: UserDisconnectEvent) {

@@ -17,7 +17,7 @@ import java.util.UUID
 import java.util.zip.GZIPInputStream
 
 /**
- * Stateless access to the authoritative Paper 1.21.11 primary-world playerdata directory.
+ * Stateless access to Paper's authoritative offline player data directory.
  *
  * [capture] only captures the native path on the primary thread. Construction performs no IO;
  * [listPlayerIds] and [names] are blocking worker operations and never call Bukkit. The caller
@@ -112,11 +112,14 @@ class PaperOfflinePlayerData internal constructor(
         const val DEFAULT_MAXIMUM_NBT_BYTES: Int = 64 * 1024 * 1024
         private const val MAXIMUM_ALLOWED_BYTES: Int = 512 * 1024 * 1024
 
-        /** Captures Paper's primary-world path without listing or opening any file. */
+        /** Captures the server's data path without listing or opening any file. */
         @JvmStatic
         @Suppress("DEPRECATION")
         fun capture(server: Server): PaperOfflinePlayerData {
             check(server.isPrimaryThread) { "Offline player data path must be captured on the primary thread" }
+            // Since 26.1 the level owns player data, outside every dimension's folder.
+            val level = server.javaClass.methods.firstOrNull { it.name == "getLevelDirectory" && it.parameterCount == 0 }
+            if (level != null) return PaperOfflinePlayerData((level.invoke(server) as Path).resolve("players/data"))
             val primaryName = server.unsafe.mainLevelName
             val world = requireNotNull(server.getWorld(primaryName)) { "Paper primary world is not loaded" }
             return PaperOfflinePlayerData(world.worldFolder.toPath().resolve("playerdata"))

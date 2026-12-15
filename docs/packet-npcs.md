@@ -2,10 +2,10 @@
 
 `ru.arc.paper.npc.PaperPacketNpcs` renders ephemeral player actors without Bukkit
 entities, native AI, tracking, collision, chunk tickets or persistence. It targets
-Minecraft/Paper 1.21.11 with the PacketEvents 2.12.1 API. The item-use metadata
-and hand swings are also checked with PacketEvents 2.14.0. On Paper 26.3 the
-server registers a dedicated swing packet which carries the hand and the held
-item's attack animation. On 1.21.11, hand swings use the entity animation packet.
+Paper 1.21.11 with PacketEvents 2.12.1 and Paper 26.3 with PacketEvents 2.14.0+.
+On 26.3 the server registers a dedicated swing packet which carries the hand
+and the held item's attack animation. On 1.21.11 hand swings use the entity
+animation packet.
 `PacketNpcSwingTest` verifies that both hands animate and a neighbouring NPC
 stays visible on both protocols. Declare the
 `paper-packet-npcs` consumer capability, depend on ArcCore and PacketEvents, and keep
@@ -128,10 +128,12 @@ This is ordered server transport evidence, not a client acknowledgement.
 ## Input and work bounds
 
 `onInteract` receives `(Player, PacketPlayerNpc, PacketNpcInteraction)` on Paper.
-Packet intake accepts only an owned entity ID that was actually shown on the
-same connection, main-hand `INTERACT` or `ATTACK`, one pending callback per viewer,
-and at most one accepted callback per 100 ms. `INTERACT_AT` is ignored because the
-vanilla follow-up `INTERACT` handles that gesture once.
+Packet intake accepts only an owned entity ID shown on the same connection,
+one pending callback per viewer and at most one accepted callback per 100 ms.
+On 1.21.11 the main-hand `INTERACT` following `INTERACT_AT` handles the gesture
+once. From 26.1, PacketEvents reports just `INTERACT_AT` for the same gesture
+and sends attacks as a separate `ATTACK` packet. Core uses the server protocol
+for this decision, including when ViaVersion translates the client connection.
 
 Before dispatch, Core rechecks actor and connection generation, current privacy,
 player life/online/world state, received chunk, eye ray versus the pose hitbox,

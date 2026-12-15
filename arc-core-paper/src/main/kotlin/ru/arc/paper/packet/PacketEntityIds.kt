@@ -12,7 +12,7 @@ import java.lang.invoke.MethodType
 private val allocator = resolvePacketEntityIdAllocator(UnsafeValues::class.java)
 
 /** Allocate on the owning thread in the spawn world. Paper 26.3 checks that world's live IDs. */
-internal fun nextPacketEntityId(world: World): Int = allocator.invokeExact(Bukkit.getUnsafe(), world) as Int
+fun nextPacketEntityId(world: World): Int = allocator.invokeExact(Bukkit.getUnsafe(), world) as Int
 
 internal fun resolvePacketEntityIdAllocator(unsafeType: Class<*>): MethodHandle {
     val lookup = MethodHandles.publicLookup()
