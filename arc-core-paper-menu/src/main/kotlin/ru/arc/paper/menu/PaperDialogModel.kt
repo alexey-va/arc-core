@@ -121,6 +121,17 @@ data class PaperDialogButton(
     init {
         require(width in 1..1024) { "Paper dialog button width must be in 1..1024" }
     }
+
+    internal val isDecoration: Boolean
+        get() = onClick === decorationHandler
+
+    companion object {
+        private val decorationHandler = PaperDialogClickHandler {}
+
+        /** Occupies a grid cell in [PaperDialogScreen.buttons] with a label and no action or tooltip. */
+        fun decoration(id: PaperDialogActionId, label: Component, width: Int): PaperDialogButton =
+            PaperDialogButton(id, label, width = width, onClick = decorationHandler)
+    }
 }
 
 data class PaperDialogScreen(

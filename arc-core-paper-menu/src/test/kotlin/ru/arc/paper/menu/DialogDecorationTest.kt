@@ -64,6 +64,23 @@ class DialogDecorationTest : FreeSpec({
         return lines
     }
 
+    "adjacent button faces can cover the gutter without moving either native caption" {
+        val left = measure(decoration.buttonLabel(202) {
+            at(-1, frame.left)
+            tile(14, 201, frame.fill)
+        }).single()
+        val right = measure(decoration.buttonLabel(202) {
+            tile(-3, 184, frame.fill)
+            at(184, frame.right)
+            at(-10, icon)
+        }).single()
+        left.width shouldBe 198
+        right.width shouldBe 198
+        left.ink.last().x + 16 shouldBe 201
+        right.ink.first().x + 204 shouldBe 201
+        right.ink.last().x shouldBe -10
+    }
+
     "native widget widths retain whole-widget centering and independent 16px icon inset" {
         val label = Component.text("Поиск").color(NamedTextColor.AQUA)
         val textWidth = measure(label).single().width

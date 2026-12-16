@@ -315,9 +315,19 @@ class DialogDecoration(font: Key, positiveSpace: Int, negativeSpace: Int) {
         if (index == 0) listOf(row) else listOf(Component.newline(), row)
     })
 
-    private inner class Row {
+    /** A native button has 2px padding per side. Overlaid art must not change its final advance. */
+    fun buttonLabel(width: Int, draw: Row.() -> Unit): Component {
+        require(width in 5..1024)
+        return Row().apply(draw).finish(width - 4)
+    }
+
+    /** Positions are relative to the caption's left edge, in GUI pixels. */
+    inner class Row internal constructor() {
         private val output = Component.text()
         private var cursor = 0
+        fun at(x: Int, piece: Glyph) = at(x, glyph(piece), piece.advance)
+        fun tile(start: Int, end: Int, piece: Glyph) = fill(this, piece, start, end)
+
         fun at(x: Int, content: Component, advance: Int) {
             move(x - cursor)
             output.append(content)
@@ -327,7 +337,7 @@ class DialogDecoration(font: Key, positiveSpace: Int, negativeSpace: Int) {
             output.append(if (amount >= 0) positive.padding(amount) else negative.padding(-amount))
             cursor += amount
         }
-        fun finish(width: Int): Component {
+        internal fun finish(width: Int): Component {
             move(width - cursor)
             return output.build()
         }

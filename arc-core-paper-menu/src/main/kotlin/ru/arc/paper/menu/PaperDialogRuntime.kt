@@ -173,6 +173,7 @@ class PaperDialogRuntime internal constructor(
         val handlers = linkedMapOf<PaperDialogActionId, () -> Unit>()
         val registration = sessions.prepare(Collections.unmodifiableMap(handlers))
         val actions = linkedMapOf<String, Int>()
+        val decorationIds = hashSetOf<PaperDialogActionId>()
         val body = mutableListOf<DialogBody>()
         val inputs = mutableListOf<DialogInput>()
         val buttons = mutableListOf<ActionButton>()
@@ -194,10 +195,14 @@ class PaperDialogRuntime internal constructor(
                 revisionPart("|in:${item.id.value}")
                 yield(Unit)
             }
-            for (button in screen.buttons) {
-                handlers[button.id] = actionHandler(player, button)
-                actions[button.id.value] = actions.size
-                revisionPart("|b:${button.id.value}")
+            for ((index, button) in screen.buttons.withIndex()) {
+                if (button.isDecoration) {
+                    decorationIds += button.id
+                } else {
+                    handlers[button.id] = actionHandler(player, button)
+                    actions[button.id.value] = index
+                }
+                revisionPart(button.revisionPart())
                 if (presenter == null) buttons += createButton(button, registration)
                 yield(Unit)
             }
@@ -207,12 +212,12 @@ class PaperDialogRuntime internal constructor(
                 do {
                     footerId = PaperDialogActionId.of("arc_history_exit_${index++}")
                     yield(Unit)
-                } while (handlers.containsKey(footerId))
+                } while (footerId in handlers || footerId in decorationIds)
             }
             val footer = historyFooter(player, screen, requireNotNull(footerId), closeOnEscape)
             handlers[footer.id] = actionHandler(player, footer, footer = true)
-            actions[footer.id.value] = actions.size
-            revisionPart("|b:${footer.id.value}")
+            actions[footer.id.value] = screen.buttons.size
+            revisionPart(footer.revisionPart())
             val nativeFooter = if (presenter == null) createButton(footer, registration) else null
             yield(Unit)
             val revision = digest.digest().take(6).joinToString("") { "%02x".format(it.toInt() and 0xff) }
@@ -400,9 +405,9 @@ class PaperDialogRuntime internal constructor(
             exitButton = historyFooter(player, original, footerId, currentVisits[player.uniqueId]?.closeOnEscape == true),
         )
 
-        val actions = (screen.buttons + listOfNotNull(screen.exitButton)).associate {
-            it.id to actionHandler(player, it, footer = it === screen.exitButton)
-        }
+        val actions = (screen.buttons + listOfNotNull(screen.exitButton))
+            .filterNot(PaperDialogButton::isDecoration)
+            .associate { it.id to actionHandler(player, it, footer = it === screen.exitButton) }
         val registration = sessions.replace(player.uniqueId, actions)
         val observation = DialogObservation(UUID.randomUUID().toString(), screen)
         observations[player.uniqueId] = observation
@@ -572,13 +577,13 @@ class PaperDialogRuntime internal constructor(
             append(screen.id).append('|').append(screen.columns)
             screen.inputs.forEach { append("|it:").append(it.id.value) }
             screen.numberInputs.forEach { append("|in:").append(it.id.value) }
-            (screen.buttons + listOfNotNull(screen.exitButton)).forEach { append("|b:").append(it.id.value) }
+            (screen.buttons + listOfNotNull(screen.exitButton)).forEach { append(it.revisionPart()) }
         }.let { canonical ->
             MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(StandardCharsets.UTF_8))
                 .take(6).joinToString("") { "%02x".format(it.toInt() and 0xff) }
         },
         val actions: Map<String, Int> = Collections.unmodifiableMap((screen.buttons + listOfNotNull(screen.exitButton))
-            .mapIndexed { index, item -> item.id.value to index }.toMap()),
+            .mapIndexedNotNull { index, item -> if (item.isDecoration) null else item.id.value to index }.toMap()),
     )
 
     private fun createInput(input: PaperDialogTextInput): DialogInput =
@@ -602,16 +607,14 @@ class PaperDialogRuntime internal constructor(
     private fun createButton(
         button: PaperDialogButton,
         registration: PaperDialogSessionRegistration,
-    ): ActionButton = ActionButton.builder(button.label)
-        .tooltip(button.tooltip)
-        .width(button.width)
-        .action(
-            DialogAction.customClick(
-                Key.key(registration.key(button.id)),
-                BinaryTagHolder.binaryTagHolder("{}"),
-            ),
+    ): ActionButton = if (button.isDecoration) {
+        ActionButton.create(button.label, null, button.width, null)
+    } else {
+        ActionButton.create(
+            button.label, button.tooltip, button.width,
+            DialogAction.customClick(Key.key(registration.key(button.id)), BinaryTagHolder.binaryTagHolder("{}")),
         )
-        .build()
+    }
 
     private fun requirePrimaryThread() {
         check(Bukkit.isPrimaryThread()) { "Paper dialog runtime must be used on the primary server thread" }
@@ -622,6 +625,8 @@ class PaperDialogRuntime internal constructor(
         val currentResponse = ThreadLocal<DialogResponseView>()
     }
 }
+
+private fun PaperDialogButton.revisionPart(): String = "|${if (isDecoration) "d" else "b"}:${id.value}"
 
 /** Keep typed form values when Back restores an immutable screen snapshot. */
 internal fun PaperDialogScreen.captureTextInputs(read: (PaperDialogInputId) -> String?): PaperDialogScreen =

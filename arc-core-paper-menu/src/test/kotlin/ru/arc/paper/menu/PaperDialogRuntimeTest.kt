@@ -16,6 +16,9 @@ import net.kyori.adventure.key.Key
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.format.NamedTextColor
 import org.bukkit.event.player.PlayerCommandPreprocessEvent
+import ru.arc.core.BudgetedTaskQueue
+import ru.arc.core.LifecycleTaskScope
+import ru.arc.core.TestTaskScheduler
 import ru.arc.paper.testing.MockBukkitTestRuntime
 
 class PaperDialogRuntimeTest : FreeSpec({
@@ -202,6 +205,74 @@ class PaperDialogRuntimeTest : FreeSpec({
                 observed.count { it["phase"] == "close" } shouldBe 1
                 observed.last { it["phase"] == "result" }["outcome"] shouldBe "failed"
             }
+        }
+    }
+
+    "decoration cells reserve their slots without consuming synchronous or budgeted actions" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val player = spyk(paper.addPlayer("DecorationViewer"))
+            every { player.closeDialog() } just Runs
+            val connection = mockk<PlayerGameConnection> { every { this@mockk.player } returns player }
+            val decoration = PaperDialogActionId.of("arc_history_exit_0")
+            val footer = PaperDialogActionId.of("arc_history_exit_1")
+            val active = PaperDialogActionId.of("open")
+            val plugin = paper.createSimplePlugin("DialogDecorations")
+            val observed = paper.observations(plugin)
+            val scheduler = TestTaskScheduler()
+            val scope = LifecycleTaskScope(scheduler)
+            val work = BudgetedTaskQueue(scope, maximumSteps = 2, nanoTime = { 0 })
+            lateinit var displayed: PaperDialogScreen
+            lateinit var registration: PaperDialogSessionRegistration
+            PaperDialogRuntime(plugin) { _, screen, registered ->
+                displayed = screen
+                registration = registered
+            }.use { runtime ->
+                val child = PaperDialogScreen(Component.text("Child"), id = "child", buttons = emptyList())
+                val cell = PaperDialogButton.decoration(decoration, Component.empty(), 90)
+                    .copy(label = Component.text("Caption"))
+                val parent = PaperDialogScreen(Component.text("Parent"), id = "parent", columns = 2, buttons = listOf(
+                    cell,
+                    PaperDialogButton(active, Component.text("Open")) { runtime.openInFlow(player, child) },
+                ))
+                fun click(id: PaperDialogActionId) {
+                    val key = registration.key(id)
+                    runtime.onCustomClick(mockk {
+                        every { commonConnection } returns connection
+                        every { identifier } returns Key.key(key)
+                        every { dialogResponseView } returns null
+                    })
+                }
+
+                for (budgeted in listOf(false, true)) {
+                    if (budgeted) {
+                        runtime.beginFlow(player)
+                        val opened = runtime.openAsync(player, parent, work)
+                        scheduler.tick(10)
+                        opened.isDone shouldBe true
+                        opened.join()
+                    } else runtime.openRoot(player, parent)
+
+                    displayed.buttons shouldBe parent.buttons
+                    registration.actions.keys shouldBe setOf(active, footer)
+                    val opened = observed.last()
+                    opened["buttons"] shouldBe mapOf(active.value to 1, footer.value to 2)
+
+                    click(decoration)
+                    observed.last() shouldBe opened
+                    click(active)
+                    displayed.id shouldBe child.id
+                    click(decoration) // The child's history footer can use this ID in its own session.
+                    scheduler.tick(10)
+                    displayed.id shouldBe parent.id
+                    click(footer)
+                }
+                val parentRevisions = observed.filter { it["phase"] == "open" && it["surface"] == parent.id }
+                    .map { it["revision"] }.distinct()
+                parentRevisions.size shouldBe 1
+                verify(exactly = 2) { player.closeDialog() }
+            }
+            work.close()
+            scope.close()
         }
     }
 
