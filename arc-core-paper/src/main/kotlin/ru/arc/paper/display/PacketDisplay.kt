@@ -18,6 +18,13 @@ import ru.arc.paper.npc.PacketPlayerNpc
 import java.util.UUID
 import java.lang.ref.WeakReference
 
+internal fun Transformation.snapshotTransform() = DisplayTransform(
+    translation.let { DisplayVector(it.x, it.y, it.z) },
+    scale.let { DisplayVector(it.x, it.y, it.z) },
+    leftRotation.let { DisplayRotation(it.x, it.y, it.z, it.w) },
+    rightRotation.let { DisplayRotation(it.x, it.y, it.z, it.w) },
+)
+
 /**
  * A client-only visual owned by [PaperPacketDisplays], never a Bukkit entity.
  * Read and mutate on the server thread. Mutable Bukkit/JOML inputs and outputs are
@@ -33,6 +40,7 @@ sealed class PacketDisplay protected constructor(
     private var position = location.clone()
     private var positionWorldId = requireNotNull(location.world) { "A packet display must belong to a world" }.uid
     private var transform = DisplayTransform()
+    private var poseEpoch = 0L
     private var attachedPlayerId: UUID? = null
     private var attachedPlayer: WeakReference<Player>? = null
     private var playerHeadWorldOffset: Vector? = null
@@ -108,12 +116,8 @@ sealed class PacketDisplay protected constructor(
         }
         set(value) {
             owner.checkThread()
-            val next = DisplayTransform(
-                value.translation.let { DisplayVector(it.x, it.y, it.z) },
-                value.scale.let { DisplayVector(it.x, it.y, it.z) },
-                value.leftRotation.let { DisplayRotation(it.x, it.y, it.z, it.w) },
-                value.rightRotation.let { DisplayRotation(it.x, it.y, it.z, it.w) },
-            )
+            val next = value.snapshotTransform()
+            if (transform.scale.isZero != next.scale.isZero) poseEpoch++
             if (transform != next) { transform = next; metadataChanged() }
         }
 
@@ -321,6 +325,7 @@ sealed class PacketDisplay protected constructor(
             worldId = worldId,
             attachmentVehicleId = vehicleId,
             pauseWhenNotObserved = pauseWhenNotObserved,
+            poseEpoch = poseEpoch,
         ).also { cachedFrame = it }
     }
 

@@ -16,9 +16,13 @@ internal data class PacketDisplayView(
     fun behind(frame: PacketDisplayFrame, suspended: Boolean): Boolean {
         if (frame.attachmentVehicleId != null) return false
         val radius = frame.rearCullRadius() ?: return false
-        val dx = frame.x - x
-        val dy = frame.y - y
-        val dz = frame.z - z
+        return behind(frame.x, frame.y, frame.z, radius, suspended)
+    }
+
+    fun behind(targetX: Double, targetY: Double, targetZ: Double, radius: Double, suspended: Boolean): Boolean {
+        val dx = targetX - x
+        val dy = targetY - y
+        val dz = targetZ - z
         val distance = sqrt(dx * dx + dy * dy + dz * dz)
         val directionLength = sqrt(directionX * directionX + directionY * directionY + directionZ * directionZ)
         if (!distance.isFinite() || !directionLength.isFinite() || directionLength < 0.001 || distance <= radius + 0.75) return false

@@ -26,6 +26,62 @@ class PacketDisplayTransportTest : FreeSpec({
     beforeSpec { PacketEvents.setAPI(TestPacketEventsApi()) }
     afterSpec { PacketEvents.setAPI(previousApi) }
 
+    "detail retains one ID, samples acknowledged poses, updates content and resumes immediately" {
+        val backend = RecordingPacketBackend()
+        val channel = Any()
+        val connection = PacketDisplayAttachment(channel, Logger.getAnonymousLogger(), backend)
+        fun submit(tick: Int, period: Int?, state: Int = 1) {
+            val pose = animatedFrame(content = PacketDisplayContent.Block(state), yTransform = tick.toFloat(),
+                duration = period ?: 1).copy(x = tick.toDouble(), sampling = period?.let { DisplaySampling(it, tick) })
+            connection.submitAsync(listOf(pose))
+            backend.runAll()
+        }
+        submit(0, null)
+        backend.clear()
+        for (tick in 1..12) submit(tick, 4)
+        backend.writes.filterIsInstance<WrapperPlayServerEntityTeleport>().map { it.position.x } shouldBe listOf(1.0, 5.0, 9.0)
+        backend.writes.filterIsInstance<WrapperPlayServerEntityMetadata>().size shouldBe 3
+        backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().size shouldBe 0
+        submit(13, 0)
+        backend.clear()
+        for (tick in 14..24) submit(tick, 0)
+        backend.writes.size shouldBe 0
+        submit(25, 0, 2)
+        backend.writes.filterIsInstance<WrapperPlayServerEntityMetadata>().single().metadataValue(23) shouldBe 2
+        backend.writes.filterIsInstance<WrapperPlayServerEntityTeleport>().single().position.x shouldBe 25.0
+        backend.writes.size shouldBe 2
+        backend.clear()
+        submit(26, null, 2)
+        backend.writes.filterIsInstance<WrapperPlayServerEntityTeleport>().single().position.x shouldBe 26.0
+        backend.clear()
+        submit(27, 4)
+        connection.submitAsync(emptyList()); backend.runAll()
+        backend.writes.filterIsInstance<WrapperPlayServerDestroyEntities>().single().entityIds.toList() shouldBe listOf(100)
+        backend.clear()
+        submit(28, 4)
+        backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().single().position.x shouldBe 28.0
+        java.lang.ref.Reference.reachabilityFence(channel)
+    }
+
+    "a coalesced zero-scale transition snaps even inside a reduced period" {
+        val backend = RecordingPacketBackend()
+        val channel = Any()
+        val connection = PacketDisplayAttachment(channel, Logger.getAnonymousLogger(), backend)
+        val before = animatedFrame(content = PacketDisplayContent.Block(1), yTransform = 1f, duration = 4)
+            .copy(sampling = DisplaySampling(4, 0))
+        connection.submitAsync(listOf(before)); backend.runAll(); backend.clear()
+        val hidden = before.copy(metadata = before.metadata.copy(interpolationDuration = 0,
+            transform = DisplayTransform(scale = DisplayVector(0f, 0f, 0f))), sampling = null, poseEpoch = 1)
+        val after = animatedFrame(content = PacketDisplayContent.Block(1), yTransform = 8f, duration = 4)
+            .copy(x = 12.0, sampling = DisplaySampling(4, 2), poseEpoch = 2)
+        connection.submitAsync(listOf(hidden))
+        connection.submitAsync(listOf(after))
+        backend.runAll()
+        backend.writes.filterIsInstance<WrapperPlayServerEntityTeleport>().last().position.x shouldBe 12.0
+        backend.writes.filterIsInstance<WrapperPlayServerEntityMetadata>().first().metadataValue(9) shouldBe 0
+        java.lang.ref.Reference.reachabilityFence(channel)
+    }
+
     "an empty scene is drained only after removal flush and remains retryable after a write failure" {
         val backend = RecordingPacketBackend()
         val channel = Any()

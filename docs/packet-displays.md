@@ -46,6 +46,51 @@ val cleanup = displays.closeAsync()
 // Never join/get this future on the server thread.
 ```
 
+## Per-viewer detail
+
+Use one `PaperVisualAudience` for the whole decoration, including its particles.
+Keep the same anchor when its constituent parts orbit or sway. A portal can
+keep the same entity ID for a close viewer, a distant viewer and a viewer
+crossing between tiers.
+
+```kotlin
+val audience = PaperVisualAudience(16.0, 32.0, 128.0, reducedPeriodTicks = 4)
+val group = displays.createDetailGroup(audience, center, radius, neutralPose) { canView(it) }
+portal.audienceGroup = group
+// Particle emission on the server thread. Use the same geometry and private audience.
+if (canView(player) && audience.updateDue(audience.detail(player, center, radius), tick)) {
+    particles.emit(player, center, Particle.REVERSE_PORTAL, 1)
+}
+// When retiring the portal
+portal.remove()
+group.close()
+```
+
+All three distances are inclusive and measured from the feet. Set
+`horizontalDistance = true` only for an XZ field such as the sky. A part's
+own view range must also cover the furthest extent of its motion. The renderer
+still checks the world, sent chunks and explicit privacy first. The additional
+predicate can narrow the audience. A camera turn is checked on every evaluation.
+The radius allows geometry near the edge of view and adds up to four outline
+samples when the central ray is blocked. Opaque blocks stop rays. Unknown
+terrain is never loaded. Sight is reused for at most six ticks and invalidated
+by 0.75 blocks of movement, a different world or a changed radius. The cache
+retains at most 256 viewer IDs per anchor, without player or world references.
+
+**FULL** uses the authored pose. **REDUCED** samples the last admitted pose
+at the chosen interval and interpolates to the new pose. **STATIC** uses the
+copied resting transform or holds the first pose. Content replacement, a
+zero-scale transition and removal take effect immediately. **HIDDEN** retires
+the group. Re-entry samples the current pose without replaying missed frames.
+Use equal thresholds to omit a tier. For a one-time cluster of particles,
+call `transientDetail` once for the cluster. It skips caching. For moving
+anchors, call `detail` with the current location. Keep hit tests, clocks,
+mounts, personal identity and nearby projectile motion independent of
+cosmetic frequency. Verify two simultaneous viewers, a wall, a turn, a
+stationary observer just outside range and a return across each boundary.
+
+## Capture and lifecycle
+
 Factories and all handle access belong on the server thread. Inputs and mutable
 outputs (locations, item stacks, block data and transformations) are copied.
 The service runs one coalesced sweep at a time through the runtime's shared

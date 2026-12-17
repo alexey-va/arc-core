@@ -41,6 +41,50 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 
 class PaperPacketDisplaysTest : FreeSpec({
+    "detail groups apply observer policy once per sweep, preserve neutrality, private access and stable IDs" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.loadPlugin<TestPaperPlugin>()
+            val probe = SightProbe(paper)
+            val player = probe.player
+            val viewers = MutableAudience().apply { values = listOf(viewer(player, probe.world.uid)) }
+            val transport = RecordingTransport()
+            testPacketDisplays(plugin, transport, LifecycleTaskScope(TestTaskScheduler()), viewers).use { displays ->
+                val center = Location(probe.anchorWorld, 1.0, 64.0, 11.0)
+                val neutral = Transformation(Vector3f(), Quaternionf(), Vector3f(2f), Quaternionf())
+                var calls = 0
+                var allowed = true
+                val group = displays.createDetailGroup(PaperVisualAudience(2.0, 6.0, 10.0), center, 1.0, neutral) {
+                    calls++
+                    allowed
+                }
+                val parts = List(3) { displays.spawnText(center, Component.text("part")).apply { audienceGroup = group } }
+                neutral.scale.set(9f)
+                center.z = 100.0
+                parts[2].hideFrom(player)
+                displays.refreshFully()
+                val connection = transport.forPlayer(player)
+                val initial = connection.last().frames
+                initial.size shouldBe 2
+                calls shouldBe 1
+                probe.rays shouldBe 1
+                initial.all { it.sampling?.period == 0 && it.metadata.transform.scale.x == 2f } shouldBe true
+                probe.yaw = 180f
+                displays.refreshFully()
+                connection.last().frames.size shouldBe 0
+                probe.yaw = 0f
+                allowed = false
+                displays.refreshFully()
+                connection.last().frames.size shouldBe 0
+                allowed = true
+                displays.refreshFully()
+                connection.last().frames.map { it.entityId } shouldBe initial.map { it.entityId }
+                group.close()
+                displays.refreshFully()
+                connection.last().frames.size shouldBe 0
+            }
+        }
+    }
+
     "static scenes reuse detached frames and visibility while still submitting current camera and AFK state" {
         MockBukkitTestRuntime.open().use { paper ->
             val plugin = paper.loadPlugin<TestPaperPlugin>()

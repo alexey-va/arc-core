@@ -610,7 +610,8 @@ internal class PacketDisplayAttachment internal constructor(
                     continue
                 }
                 val current = if (wasSuspended) desired.copy(metadata = desired.metadata.copy(
-                    interpolationDelay = 0, interpolationDuration = 0, teleportDuration = 0)) else desired
+                    interpolationDelay = 0, interpolationDuration = 0, teleportDuration = 0))
+                    else desired.sampling?.pose(desired, old) ?: desired
                 val packets = if (old == null) {
                     listOf(spawnPacket(current), metadataPacket(current, metadataFor(current)))
                 } else {

@@ -23,12 +23,34 @@ internal data class PacketDisplayFrame(
     val attachmentLease: PacketNpcLease? = null,
     /** Opts into cosmetic AFK/rear-view pauses; never changes privacy or packet admission budgets. */
     val pauseWhenNotObserved: Boolean = true,
+    val sampling: DisplaySampling? = null,
+    /** Survives coalescing a scale-zero hide with an immediate reappearance. */
+    val poseEpoch: Long = 0,
 ) {
     val chunkKey: Long get() = (floor(x).toInt().shr(4).toLong() and 0xffffffffL) or
         (floor(z).toInt().shr(4).toLong() shl 32)
 }
 
-internal data class DisplayVector(val x: Float, val y: Float, val z: Float)
+/** Only pose fields may be held. The acknowledged frame owns the clock, even after a deferred write. */
+internal data class DisplaySampling(val period: Int, val tick: Int) {
+    fun pose(desired: PacketDisplayFrame, old: PacketDisplayFrame?): PacketDisplayFrame {
+        if (old == null) return desired
+        if (desired.poseEpoch != old.poseEpoch || desired.metadata.content != old.metadata.content)
+            return desired.copy(metadata = desired.metadata.copy(
+                interpolationDelay = 0, interpolationDuration = 0, teleportDuration = 0))
+        val prior = old.sampling ?: return desired
+        if (prior.period != period || (period > 0 && tick - prior.tick !in 0 until period) ||
+            old.attachmentVehicleId != desired.attachmentVehicleId || old.worldId != desired.worldId) return desired
+        return desired.copy(
+            x = old.x, y = old.y, z = old.z, yaw = old.yaw, pitch = old.pitch,
+            metadata = desired.metadata.copy(transform = old.metadata.transform), sampling = prior,
+        )
+    }
+}
+
+internal data class DisplayVector(val x: Float, val y: Float, val z: Float) {
+    val isZero get() = x == 0f && y == 0f && z == 0f
+}
 internal data class DisplayRotation(val x: Float, val y: Float, val z: Float, val w: Float)
 internal data class DisplayTransform(
     val translation: DisplayVector = DisplayVector(0f, 0f, 0f),

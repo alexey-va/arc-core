@@ -6,6 +6,7 @@ import io.papermc.paper.event.packet.PlayerChunkUnloadEvent
 import net.kyori.adventure.text.Component
 import org.bukkit.Bukkit
 import org.bukkit.Location
+import org.bukkit.util.Transformation
 import org.bukkit.block.data.BlockData
 import org.bukkit.entity.Player
 import org.bukkit.entity.LivingEntity
@@ -150,6 +151,24 @@ class PaperPacketDisplays internal constructor(
         checkThread()
         check(!closed) { "Packet display owner is closed" }
         return PacketDisplayAudienceGroup(this, predicate).also(audienceGroups::add)
+    }
+
+    /**
+     * Personal, opt-in detail for a fixed decorative anchor, evaluated once per viewer and sweep.
+     * [center] and [restingTransform] are copied. At reduced detail the client interpolates sampled
+     * poses. At static detail it keeps the first pose or the supplied neutral transform. Visibility,
+     * removal, content changes and re-entry are never timer-gated. Preserve feature-specific privacy
+     * in [predicate]. Do not use for hit detection, mounted handles or gameplay clocks.
+     */
+    @JvmOverloads
+    fun createDetailGroup(audience: PaperVisualAudience, center: Location, radius: Double,
+                          restingTransform: Transformation? = null,
+                          predicate: (Player) -> Boolean = { true }): PacketDisplayAudienceGroup {
+        checkThread()
+        check(!closed) { "Packet display owner is closed" }
+        require(radius.isFinite() && radius >= 0.0)
+        return PacketDisplayAudienceGroup(this, predicate, audience, center.clone(), radius,
+            restingTransform?.snapshotTransform()).also(audienceGroups::add)
     }
 
     internal fun checkThread() = audience.checkThread()
@@ -309,7 +328,9 @@ class PaperPacketDisplays internal constructor(
         val desiredPassengers = hashMapOf<Int, MutableList<Int>>()
         val nativePassengers = hashMapOf<Int, List<Int>>()
         if (fresh != null) {
-            val groupVisibility = hashMapOf<PacketDisplayAudienceGroup, Boolean>()
+            val groupVisibility = hashMapOf<PacketDisplayAudienceGroup, VisualDetail>()
+            // A sliced capture may cross a tick boundary between two parts of one figure.
+            val sampledAt = currentTick?.asLong?.toInt() ?: 0
             var visibilityBatchSize = 0
             var lastChunk = 0L
             var lastChunkSent = false
@@ -341,16 +362,17 @@ class PaperPacketDisplays internal constructor(
                 }
                 if (carrierVisible && lastChunkSent && display.visibleTo(viewer, frame)) {
                     val group = display.audienceGroup
-                    val allowed = if (group == null) true else {
+                    val detail = if (group == null) VisualDetail.FULL else {
                         val known = groupVisibility[group]
                         if (known != null) known else {
                             if (visibilityBatchSize != 0) { visibilityBatchSize = 0; yield(Unit) }
                             nativeCheck = true
-                            group.allows(viewer.player).also { groupVisibility[group] = it }
+                            group.detail(viewer.player).also { groupVisibility[group] = it }
                         }
                     }
-                    if (allowed) {
-                        fresh.add(if (packetLease == null) frame else frame.copy(attachmentLease = packetLease))
+                    if (detail != VisualDetail.HIDDEN) {
+                        val sampled = if (detail == VisualDetail.FULL || display.isAttached) frame else checkNotNull(group).sample(frame, detail, sampledAt)
+                        fresh.add(if (packetLease == null) sampled else sampled.copy(attachmentLease = packetLease))
                         frame.attachmentVehicleId?.let { vehicleId ->
                             desiredPassengers.getOrPut(vehicleId, ::arrayListOf).add(frame.entityId)
                             nativePassengers[vehicleId] = current.passengerSnapshots[vehicleId].orEmpty()
