@@ -185,13 +185,17 @@ class PaperArcSidebarService(
                 val objective = existing ?: session.board.registerNewObjective(OBJECTIVE_NAME, Criteria.DUMMY, frame.title).also {
                     it.displaySlot = DisplaySlot.SIDEBAR
                 }
-                objective.displayName(frame.title)
+                // Paper resends unchanged titles and number formats. Read the live board so
+                // another plugin's edits or a reset row are still repaired on the next render.
+                if (objective.displayName() != frame.title) objective.displayName(frame.title)
+                val blank = NumberFormat.blank()
                 frame.rows.forEachIndexed { index, row ->
                     val entry = ROW_ENTRIES[index]
                     objective.getScore(entry).apply {
-                        score = frame.rows.size - index
-                        customName(row)
-                        numberFormat(NumberFormat.blank())
+                        val rank = frame.rows.size - index
+                        if (score != rank) score = rank
+                        if (customName() != row) customName(row)
+                        if (numberFormat() != blank) numberFormat(blank)
                     }
                 }
                 for (index in frame.rows.size until ArcSidebarFrame.MAX_ROWS) {
