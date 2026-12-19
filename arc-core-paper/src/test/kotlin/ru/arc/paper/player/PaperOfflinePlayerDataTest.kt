@@ -1,5 +1,6 @@
 package ru.arc.paper.player
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.shouldBe
 import io.mockk.every
@@ -7,8 +8,6 @@ import io.mockk.mockk
 import net.kyori.adventure.nbt.BinaryTagIO
 import net.kyori.adventure.nbt.CompoundBinaryTag
 import org.bukkit.Server
-import org.bukkit.UnsafeValues
-import org.bukkit.World
 import ru.arc.core.BoundedAsyncExecutor
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.nio.file.Files
@@ -22,37 +21,22 @@ class PaperOfflinePlayerDataTest : FreeSpec({
     fun directory(): Path = Files.createTempDirectory("offline-player-data-test").also(roots::add)
     afterSpec { roots.forEach { it.toFile().deleteRecursively() } }
 
-    "native capture uses the authoritative primary world and performs no directory IO" {
-        MockBukkitTestRuntime.open().use {
-            val absentWorld = directory().resolve("not-created-world")
-            val server = mockk<Server>()
-            val unsafe = mockk<UnsafeValues>()
-            val world = mockk<World>()
-            every { server.isPrimaryThread } returns true
-            every { server.unsafe } returns unsafe
-            every { unsafe.mainLevelName } returns "authoritative-primary"
-            every { server.getWorld("authoritative-primary") } returns world
-            every { world.worldFolder } returns absentWorld.toFile()
-            val source = PaperOfflinePlayerData.capture(server)
-            source.playerDataDirectory shouldBe absentWorld.resolve("playerdata")
-            Files.exists(absentWorld) shouldBe false
-            source.listPlayerIds() shouldBe emptySet()
-        }
+    "capture refuses off-thread access before consulting a native path" {
+        val server = mockk<Server>()
+        every { server.isPrimaryThread } returns false
+        shouldThrow<IllegalStateException> { PaperOfflinePlayerData.capture(server) }
     }
 
     "26.3 reads only the server level's players/data even when legacy files remain" {
         MockBukkitTestRuntime.open().use {
-            val level = directory()
-            val server = mockk<LevelServer>()
+            val level = directory().resolve("not-created-level")
+            val server = mockk<Server>()
             every { server.isPrimaryThread } returns true
-            every { server.getLevelDirectory() } returns level
-            every { server.unsafe.mainLevelName } returns "world"
-            every { server.getWorld("world") } returns mockk<World> {
-                every { worldFolder } returns level.resolve("dimensions/minecraft/overworld").toFile()
-            }
+            every { server.levelDirectory } returns level
             val source = PaperOfflinePlayerData.capture(server)
             source.playerDataDirectory shouldBe level.resolve("players/data")
-            Files.exists(source.playerDataDirectory) shouldBe false
+            Files.exists(level) shouldBe false
+            source.listPlayerIds() shouldBe emptySet()
             val player = UUID.randomUUID()
             writeName(Files.createDirectories(level.resolve("playerdata")), UUID.randomUUID(), "Old")
             writeName(Files.createDirectories(source.playerDataDirectory), player, "Current")
@@ -151,10 +135,6 @@ class PaperOfflinePlayerDataTest : FreeSpec({
         result.failures.keys shouldBe setOf(deepId)
     }
 })
-
-private interface LevelServer : Server {
-    fun getLevelDirectory(): Path
-}
 
 private fun writeName(directory: Path, id: UUID, name: String) {
     val tag = CompoundBinaryTag.builder()

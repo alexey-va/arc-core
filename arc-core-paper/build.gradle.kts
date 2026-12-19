@@ -40,6 +40,10 @@ dependencies {
     testRuntimeOnly("io.netty:netty-transport:4.2.7.Final")
 }
 
+// Scene collision tests exercise the full Paper 26.3 API and retain a large
+// number of MockK invocations. The default 512 MiB causes repeated full GCs.
+tasks.test { maxHeapSize = "1g" }
+
 val integrationTest by sourceSets.creating {
     compileClasspath += sourceSets.main.get().output + configurations.testRuntimeClasspath.get()
     runtimeClasspath += output + compileClasspath

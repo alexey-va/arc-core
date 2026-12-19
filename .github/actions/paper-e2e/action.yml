@@ -1,0 +1,24 @@
+name: Paper 26.3 for Plugwright
+description: Prepare the runtime and export PAPER_E2E_RUN, or check an existing profile.
+inputs:
+  arc:
+    description: Include the ARC gameplay host in addition to ArcCore
+    default: 'true'
+  check-log:
+    description: For a project with its own server fixture, check this Paper log instead of preparing a server
+    default: ''
+runs:
+  using: composite
+  steps:
+    - if: inputs.check-log == ''
+      shell: bash
+      env:
+        PAPER_E2E_ARC: ${{ inputs.arc }}
+      run: |
+        bash "$GITHUB_ACTION_PATH/prepare.sh"
+        echo "PAPER_E2E_RUN=$GITHUB_ACTION_PATH/run.sh" >> "$GITHUB_ENV"
+    - if: inputs.check-log != ''
+      shell: bash
+      env:
+        PAPER_LOG: ${{ inputs.check-log }}
+      run: python3 "$GITHUB_ACTION_PATH/check.py" "$PAPER_LOG" --profile

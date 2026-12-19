@@ -1,0 +1,27 @@
+// Exercise the published plugin bytecode against Paper 26.3. Never change
+// compileClasspath, runtimeClasspath, shadowJar or published dependency metadata.
+allprojects {
+    configurations.configureEach {
+        if (name in ['testCompileClasspath', 'testRuntimeClasspath', 'integrationTestCompileClasspath', 'integrationTestRuntimeClasspath']) {
+            resolutionStrategy.dependencySubstitution {
+                substitute(module('io.papermc.paper:paper-api')).using(module('io.papermc.paper:paper-api:26.3.build.277-stable'))
+                substitute(module('org.mockbukkit.mockbukkit:mockbukkit-v1.21')).using(module('org.mockbukkit.mockbukkit:mockbukkit-v26.3:4.134.1'))
+                // Match the agent to the Byte Buddy library selected by MockBukkit.
+                substitute(module('net.bytebuddy:byte-buddy-agent:1.18.8')).using(module('net.bytebuddy:byte-buddy-agent:1.18.11'))
+            }
+        }
+    }
+
+    // MockBukkit aborts an unsupported API as a JUnit assumption. Gradle can
+    // then report a passing suite although the assertion never ran.
+    tasks.withType(Test).configureEach {
+        doLast {
+            def reportsDir = reports.junitXml.outputLocation.get().asFile
+            def aborted = reportsDir.listFiles()?.findAll { file ->
+                file.name.startsWith('TEST-') && file.name.endsWith('.xml') &&
+                    file.getText('UTF-8').contains('type="org.mockbukkit.mockbukkit.exception.UnimplementedOperationException"')
+            }
+            if (aborted) throw new GradleException("MockBukkit aborted tests in ${aborted*.name}")
+        }
+    }
+}

@@ -80,7 +80,10 @@ daemon separately from a verified storage contract.
 ## CI contract
 
 Run container suites in a dedicated CI job, separate from unit/property tests,
-on every pull request and trunk push. The GitHub-hosted Ubuntu runner exposes
+on pull requests and trunk pushes affecting storage, its fixtures, or the build.
+See `.github/workflows/storage-ci.yml` for the path filters. For an unrelated
+change run this workflow manually or select `heavy_tests` in the main workflow.
+The GitHub-hosted Ubuntu runner exposes
 Docker directly, so CI must not set Colima-specific environment variables.
 
 The core jobs are deliberately stable and agent-readable:
@@ -94,3 +97,23 @@ Sibling plugins keep the same split with `test` and `integrationTest`. A tagged
 core release repeats both gates before publishing, even when branch protection
 already required the CI jobs. A missing Docker daemon is a failed integration
 job, never a skipped or successful suite.
+
+## Paper 26.3
+
+CI runs JVM tests with Paper API 26.3 build 277 and MockBukkit 4.134.1.
+The shared init script selects the test classpaths only, so a plugin can
+retain its older compilation target and publish the same runtime JAR.
+A JUnit abort identifying an unimplemented MockBukkit operation fails the task.
+To reproduce a consumer run from an adjacent checkout of the pinned revision:
+
+```bash
+./gradlew --init-script ../arc-core/.github/actions/paper-tests/paper263.init.gradle test
+```
+
+For Plugwright 2.0.4, use the pinned `paper-e2e` action followed by
+`bash "$PAPER_E2E_RUN" build/plugwright plugwrightTest`. It verifies each JAR
+before launch. Mineflayer connects with protocol 26.1 through ViaBackwards.
+The runner checks the actual Paper build, client test counts, linkage and
+shutdown. Select `arc: 'false'` when the test only needs ArcCore. Projects
+that start their own server can pass `check-log: build/plugwright/logs/latest.log`
+after a selected profile. Keep the matching console log in `build/plugwright-e2e.log`.

@@ -11,7 +11,6 @@ import net.bytebuddy.matcher.ElementMatchers.named
 import net.bytebuddy.matcher.ElementMatchers.isDeclaredBy
 import net.bytebuddy.matcher.ElementMatchers.returns
 import net.bytebuddy.matcher.ElementMatchers.takesArguments
-import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.event.HoverEvent
 import net.kyori.adventure.title.Title
 import io.papermc.paper.entity.TeleportFlag
@@ -25,7 +24,6 @@ import org.mockbukkit.mockbukkit.block.BlockMock
 import org.mockbukkit.mockbukkit.entity.EntityMock
 import org.mockbukkit.mockbukkit.entity.PlayerMock
 import org.mockbukkit.mockbukkit.inventory.ItemFactoryMock
-import org.mockbukkit.mockbukkit.inventory.ItemStackMock
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CompletableFuture
@@ -33,7 +31,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.UnaryOperator
 
-/** Test-JVM compatibility for Paper operations that MockBukkit 4.116.3 declares but aborts. */
+/** Test-JVM compatibility for Paper operations that MockBukkit declares but aborts. */
 internal object MockBukkitCompatibility {
     @Volatile
     private var installed = false
@@ -42,7 +40,6 @@ internal object MockBukkitCompatibility {
     fun install() {
         if (installed) return
         verifyPatchTarget(PlayerMock::class.java, "saveData", Void.TYPE)
-        verifyPatchTarget(ItemStackMock::class.java, "effectiveName", Component::class.java)
         verifyPatchTarget(
             ItemFactoryMock::class.java,
             "asHoverEvent",
@@ -65,8 +62,6 @@ internal object MockBukkitCompatibility {
             .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
             .type(named<TypeDescription>(PlayerMock::class.java.name))
             .transform(patch(PlayerMock::class.java, "saveData", Void.TYPE))
-            .type(named<TypeDescription>(ItemStackMock::class.java.name))
-            .transform(patch(ItemStackMock::class.java, "effectiveName", Component::class.java))
             .type(named<TypeDescription>(ItemFactoryMock::class.java.name))
             .transform(
                 patch(
@@ -142,16 +137,6 @@ internal object MockBukkitPatchBodies {
     @JvmStatic
     fun saveData(@This player: PlayerMock) {
         MockBukkitObservations.recordPlayerDataSave(player)
-    }
-
-    @JvmStatic
-    fun effectiveName(@This item: ItemStackMock): Component {
-        val meta = item.itemMeta
-        return when {
-            meta.hasDisplayName() -> requireNotNull(meta.displayName())
-            meta.hasItemName() -> requireNotNull(meta.itemName())
-            else -> Component.translatable(item.translationKey())
-        }
     }
 
     @JvmStatic

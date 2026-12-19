@@ -1,0 +1,7 @@
+name: Paper 26.3 test classpath
+description: Export the shared Gradle init script for JVM tests, leaving production dependencies untouched.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "PAPER_TEST_INIT=$GITHUB_ACTION_PATH/paper263.init.gradle" >> "$GITHUB_ENV"

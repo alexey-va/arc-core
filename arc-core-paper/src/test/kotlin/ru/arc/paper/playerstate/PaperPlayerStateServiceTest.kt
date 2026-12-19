@@ -44,7 +44,7 @@ class PaperPlayerStateServiceTest : FreeSpec({
         player.teleport(Location(world, 2.0, 70.0, -4.0, 45f, 5f))
         player.compassTarget = Location(world, 20.0, 80.0, 20.0)
         player.inventory.setItem(0, ItemStack.of(Material.DIAMOND, 3))
-        player.inventory.helmet = ItemStack.of(Material.IRON_HELMET)
+        player.inventory.setHelmet(ItemStack.of(Material.IRON_HELMET))
         player.inventory.setItemInOffHand(ItemStack.of(Material.TORCH, 8))
         player.setItemOnCursor(ItemStack.of(Material.APPLE))
         player.inventory.heldItemSlot = 4
@@ -80,7 +80,7 @@ class PaperPlayerStateServiceTest : FreeSpec({
         val expected = codec.decode(envelope)
 
         player.inventory.clear()
-        player.inventory.helmet = null
+        player.inventory.setHelmet(null)
         player.inventory.setItemInOffHand(ItemStack.empty())
         player.setItemOnCursor(ItemStack.empty())
         player.inventory.heldItemSlot = 0

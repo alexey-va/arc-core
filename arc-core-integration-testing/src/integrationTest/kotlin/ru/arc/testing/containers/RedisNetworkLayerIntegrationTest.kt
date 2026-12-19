@@ -7,6 +7,8 @@ import ru.arc.redis.RedisConnection
 import ru.arc.redis.RedisManager
 import ru.arc.redis.ServerIdentity
 import ru.arc.redis.network.RedisPresenceDirectory
+import ru.arc.redis.network.RedisPresenceRefresh
+import ru.arc.redis.network.RedisPresenceRejection
 import ru.arc.redis.network.RedisRequestReplyChannel
 import ru.arc.redis.network.RedisRequestResult
 import ru.arc.redis.network.RedisRequestTimeoutHandle
@@ -109,9 +111,9 @@ class RedisNetworkLayerIntegrationTest : FreeSpec({
                             "survival",
                         )
 
-                        val now = System.currentTimeMillis()
-                        val presence = RedisPresenceDirectory(
-                            redis = spawnRedis,
+                        var now = 1_000L
+                        fun presence(redis: RedisManager) = RedisPresenceDirectory(
+                            redis = redis,
                             hashKey = "arc:test:network-presence",
                             codec = nodeCodec,
                             entryId = Node::server,
@@ -120,12 +122,22 @@ class RedisNetworkLayerIntegrationTest : FreeSpec({
                             originAllowed = { it in setOf("spawn", "survival") },
                             leaseMillis = 10_000,
                             maxEntries = 8,
+                            clockMillis = { now },
                         )
                         val node = Node("spawn", "spawn", now)
-                        presence.publish(node).get(5, TimeUnit.SECONDS)
-                        presence.refresh().get(5, TimeUnit.SECONDS).values shouldBe listOf(node)
+                        presence(spawnRedis).use { publisher ->
+                            publisher.publish(node).get(5, TimeUnit.SECONDS)
+                        }
+                        presence(survivalRedis).use { observer ->
+                            now += 9_999
+                            observer.refresh().get(5, TimeUnit.SECONDS) shouldBe
+                                RedisPresenceRefresh(listOf(node), emptyMap())
+                            now++
+                            val expired = observer.refresh().get(5, TimeUnit.SECONDS)
+                            expired.values shouldBe emptyList()
+                            expired.rejected shouldBe mapOf(RedisPresenceRejection.EXPIRED to 1)
+                        }
 
-                        presence.close()
                         spawnChannel.close()
                         survivalChannel.close()
                     }

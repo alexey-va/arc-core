@@ -1,0 +1,38 @@
+import unittest
+
+from check import check
+
+
+PAPER = """[Server thread/INFO]: Starting minecraft server version 26.3
+[Server thread/INFO]: This server is running Paper version 26.3-277 (Implementing API version 26.3.build.277-stable)"""
+SUMMARY = "  Total: 2\n  Passed: \x1b[32m2\x1b[39m\n  Failed: 0\n  Duration: 1.0s"
+
+
+class PaperRunTest(unittest.TestCase):
+    def test_accepts_colour_output_and_ignores_chat(self):
+        check(PAPER, "[MC] Total: 0\n" + SUMMARY)
+
+    def test_unrelated_server_and_missing_runtime_method_fail_even_with_passing_bots(self):
+        for log in (PAPER.replace("26.3", "26.1.2"), PAPER.replace("277", "278"),
+                    PAPER + "\nCaused by: java.lang.NoSuchMethodError: missing",
+                    PAPER + "\nFailed to register events for Example"):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                check(log, SUMMARY)
+
+    def test_no_match_and_partial_runs_are_not_a_pass(self):
+        for output in ("", "Total: 0\nPassed: 0\nFailed: 0\nAll tests passed!",
+                       "Total: 2\nPassed: 1\nFailed: 1", SUMMARY + "\n" + SUMMARY):
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                check(PAPER, output)
+
+    def test_only_explicit_profiles_allow_file_selection_and_crash_shutdown(self):
+        filtered = 'Filtering test files with patterns: ["parkour"]\n' + SUMMARY
+        check(PAPER, filtered, profile=True)
+        forced = "[WARNING] Server did not stop gracefully, forcing shutdown...\n" + SUMMARY
+        check(PAPER, forced, profile=True, crash=True)
+        for log in (filtered, "Test: player - SKIPPED (filter: a)\n" + SUMMARY,
+                    forced, "[WARNING] Server exited with code: 1\n" + SUMMARY):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                check(PAPER, log)
+        with self.assertRaises(ValueError):
+            check(PAPER, "[WARNING] Server exited with code: 1\n" + SUMMARY, profile=True, crash=True)

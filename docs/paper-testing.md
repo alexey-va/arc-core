@@ -3,8 +3,8 @@
 `arc-core-paper-testing` is the canonical Paper test-kit for ARC and sibling
 plugins. It pins the compatible test runtime pair used by this checkout:
 
-- Paper API `1.21.11-R0.1-SNAPSHOT`;
-- MockBukkit `mockbukkit-v1.21:4.116.3`.
+- Paper API `26.3.build.277-stable`;
+- MockBukkit `mockbukkit-v26.3:4.134.1`.
 
 The module is a test dependency. It must never be shaded into or added to a
 production plugin runtime.
@@ -34,7 +34,7 @@ Keep Bukkit events, inventories, commands, scheduler ticks, and plugin
 lifecycle in `arc-core-paper-testing`.
 
 Public plugins that cannot access the private source composite use the
-Java-21-compatible release from RusCrafting Reposilite instead:
+Java 25 release from RusCrafting Reposilite instead:
 
 ```kotlin
 repositories {
@@ -50,8 +50,9 @@ dependencies {
 ```
 
 Do not repeat the MockBukkit coordinate in each plugin. Update the version pair
-in the root `gradle.properties` (`paperApiVersion` and `mockBukkitVersion`) and
+in the root `gradle.properties` (`paperTestApiVersion` and `mockBukkitVersion`) and
 its compatibility tests once, then consume the published test-kit everywhere.
+The production compile-only API uses its own `paperApiVersion` pin.
 
 ## Choose the right test layer
 
@@ -150,7 +151,7 @@ retry are Core lifecycle behavior rather than MockBukkit behavior.
 opens the server. Byte Buddy retransformation replaces only existing method
 bodies and remains compatible with JaCoCo/other class transformers. The current
 patch set supplies deterministic test semantics for `Player.saveData`, item
-`effectiveName`/hover events, block passability, and `teleportAsync`. An ARC
+hover events, block passability, and `teleportAsync`. An ARC
 `PlayerMock` subclass records Adventure titles because that method is an
 inherited default and cannot be added safely by HotSwap. These patches belong
 only to `arc-core-paper-testing`; no consumer production artifact contains the
@@ -218,11 +219,11 @@ stable shared contract. Update `shared-primitives.md`, the consumer capability,
 and both production/test modules together. Do not move feature DTOs, locale
 keys, or a service locator into Core merely to reduce line count.
 
-The local authoritative API evidence for this contract is the resolved
-MockBukkit `4.116.3` artifact manifest, which declares Paper API
-`1.21.11-R0.1-SNAPSHOT`, plus the matching Paper API artifact used by the
-module. Review those exact artifacts before adopting a version-sensitive helper
-or simulation API.
+MockBukkit `4.134.1` was built against Paper `26.3.build.272-stable`.
+Its `ServerMock.getBukkitVersion()` reports that build. Check the actual
+test runtime with Gradle `dependencyInsight` for `io.papermc.paper:paper-api`
+when verifying the pinned build. MockBukkit provides `effectiveName()`
+including rarity colour and custom-name italics.
 
 ## Verification
 

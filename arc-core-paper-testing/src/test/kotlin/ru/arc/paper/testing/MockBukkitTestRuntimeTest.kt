@@ -4,6 +4,8 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.shouldBe
 import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.format.NamedTextColor
+import net.kyori.adventure.text.format.TextDecoration
 import net.kyori.adventure.title.Title
 import org.bukkit.Location
 import org.bukkit.Material
@@ -25,6 +27,7 @@ class MockBukkitTestRuntimeTest : FreeSpec({
     "owns and releases the global Bukkit singleton idempotently" {
         val runtime = MockBukkitTestRuntime.open()
         runtime.isOpen shouldBe true
+        runtime.server.minecraftVersion shouldBe "26.3"
         MockBukkit.getMock() shouldBe runtime.server
 
         runtime.close()
@@ -125,7 +128,11 @@ class MockBukkitTestRuntimeTest : FreeSpec({
             player.location shouldBe destination
 
             val item = ItemStack.of(Material.DIAMOND, 2)
-            item.effectiveName() shouldBe Component.translatable(item.translationKey())
+            item.effectiveName() shouldBe Component.empty().append(Component.translatable(item.translationKey()))
+                .color(NamedTextColor.WHITE)
+            item.editMeta { it.customName(Component.text("Gem")) }
+            item.effectiveName() shouldBe Component.empty().append(Component.text("Gem"))
+                .color(NamedTextColor.WHITE).decorate(TextDecoration.ITALIC)
             item.asHoverEvent().value().count() shouldBe 2
         }
     }
