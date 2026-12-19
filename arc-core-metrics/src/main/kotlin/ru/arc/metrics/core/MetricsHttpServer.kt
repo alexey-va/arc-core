@@ -6,6 +6,7 @@ import io.micrometer.core.instrument.Counter
 import io.micrometer.core.instrument.Timer
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import org.slf4j.LoggerFactory
+import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -27,6 +28,10 @@ class MetricsHttpServer(
 
     private var httpServer: HttpServer? = null
     private var executor: ExecutorService? = null
+
+    // Keep only a sizing hint. Every request owns its buffer, even with a custom executor.
+    @Volatile
+    private var initialScrapeBytes = MIN_SCRAPE_CAPACITY
 
     val actualPort: Int
         get() = httpServer?.address?.port ?: config.bindPort
@@ -73,16 +78,19 @@ class MetricsHttpServer(
                 respond(exchange, 405, "Method Not Allowed\n", "text/plain; charset=utf-8")
                 return
             }
-            respond(
-                exchange,
-                200,
-                registry.scrape(),
-                "text/plain; version=0.0.4; charset=utf-8",
-            )
+            // Finish rendering before committing HTTP 200 so failures can still return a clean 500.
+            val body = ByteArrayOutputStream(initialScrapeBytes)
+            registry.scrape(body)
+            sendHeaders(exchange, 200, "text/plain; version=0.0.4; charset=utf-8", body.size())
+            exchange.responseBody.use { body.writeTo(it) }
+            val size = body.size().coerceAtMost(MAX_SCRAPE_CAPACITY)
+            initialScrapeBytes = (size + size / 8).coerceIn(MIN_SCRAPE_CAPACITY, MAX_SCRAPE_CAPACITY)
         } catch (failure: Throwable) {
             scrapeFailures.increment()
             log.error("Prometheus scrape failed", failure)
-            runCatching { respond(exchange, 500, "error\n", "text/plain; charset=utf-8") }
+            if (exchange.responseCode < 0) {
+                runCatching { respond(exchange, 500, "error\n", "text/plain; charset=utf-8") }
+            }
         } finally {
             timer.stop(scrapeDuration)
             exchange.close()
@@ -96,9 +104,18 @@ class MetricsHttpServer(
         contentType: String,
     ) {
         val bytes = body.toByteArray(Charsets.UTF_8)
+        sendHeaders(exchange, code, contentType, bytes.size)
+        exchange.responseBody.use { it.write(bytes) }
+    }
+
+    private fun sendHeaders(exchange: HttpExchange, code: Int, contentType: String, size: Int) {
         exchange.responseHeaders.set("Content-Type", contentType)
         exchange.responseHeaders.set("Cache-Control", "no-store")
-        exchange.sendResponseHeaders(code, bytes.size.toLong())
-        exchange.responseBody.use { it.write(bytes) }
+        exchange.sendResponseHeaders(code, size.toLong())
+    }
+
+    private companion object {
+        const val MIN_SCRAPE_CAPACITY = 8 * 1024
+        const val MAX_SCRAPE_CAPACITY = 4 * 1024 * 1024
     }
 }
