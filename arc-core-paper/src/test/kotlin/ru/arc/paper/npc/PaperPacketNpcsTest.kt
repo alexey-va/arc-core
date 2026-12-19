@@ -149,6 +149,22 @@ class PaperPacketNpcsTest : FreeSpec({
         }
     }
 
+    "empty owner closes exactly once without a host tick and reports transport failure" {
+        MockBukkitTestRuntime.open().use {
+            for (fail in listOf(false, true)) {
+                val f = NpcFixture()
+                if (fail) every { f.transport.close() } throws IllegalStateException("transport failure")
+                repeat(2) {
+                    val done = f.owner.closeAsync()
+                    done.isDone shouldBe true
+                    done.isCompletedExceptionally shouldBe fail
+                }
+                f.scope.trackedTaskCount() shouldBe 0
+                verify(exactly = 1) { f.transport.close() }
+            }
+        }
+    }
+
     "host cleanup remains pending after consumer tasks stop and completes only after connection cleanup drains" {
         MockBukkitTestRuntime.open().use {
             val f = NpcFixture()

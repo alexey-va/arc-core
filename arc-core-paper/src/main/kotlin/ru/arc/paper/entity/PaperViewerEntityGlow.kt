@@ -168,7 +168,8 @@ class PaperViewerEntityGlow internal constructor(
      * Seals overrides and restores one viewer/entity pair per host native step. Completion
      * includes native capture and the existing PacketEvents queue's successful write/flush
      * invocation (or a superseding native packet/disconnect), not client/socket delivery.
-     * The host owns this cursor after consumer disable; host stop fails its observation.
+     * An already drained owner closes on Paper immediately. Otherwise the host owns
+     * the cursor after consumer disable and host stop fails unfinished cleanup.
      * Returned futures are copies: cancelling an observer cannot cancel accepted cleanup.
      */
     fun closeAsync(): CompletableFuture<Void> {
@@ -177,15 +178,25 @@ class PaperViewerEntityGlow internal constructor(
         val result = CompletableFuture<Void>()
         completion = result
         closed = true
-        HandlerList.unregisterAll(this)
-        transport.retire()
-        val cursor = selections.detach()
         val drained = AtomicBoolean()
         var observing = false
+        fun cleanupsDrained(): Boolean {
+            if (!observing) {
+                observing = true
+                // Netty may signal later. Only the Paper thread unregisters the listener.
+                transport.whenCleanupsDrained { drained.set(true) }
+            }
+            return drained.get()
+        }
         var nativeFailure: Throwable? = null
         try {
-            cleanup.submit(cleanupOwner) {
-                if (cursor.hasNext()) {
+            HandlerList.unregisterAll(this)
+            transport.retire()
+            val cursor = selections.detach()
+            val retirement = if (cursor == null && cleanupsDrained()) {
+                CompletableFuture.completedFuture<Void>(null)
+            } else cleanup.submit(cleanupOwner) {
+                if (cursor != null && cursor.hasNext()) {
                     val (key, reference) = cursor.next()
                     try {
                         val viewer = server.getPlayer(key.viewerId)?.takeIf(Player::isOnline)
@@ -197,17 +208,12 @@ class PaperViewerEntityGlow internal constructor(
                         else if (nativeFailure !== failure) nativeFailure!!.addSuppressed(failure)
                     }
                     false
-                } else {
-                    if (!observing) {
-                        observing = true
-                        transport.whenCleanupsDrained { drained.set(true) }
-                    }
-                    if (drained.get()) {
-                        nativeFailure?.let { throw it }
-                        true
-                    } else false
-                }
-            }.whenComplete { _, failure ->
+                } else if (cleanupsDrained()) {
+                    nativeFailure?.let { throw it }
+                    true
+                } else false
+            }
+            retirement.whenComplete { _, failure ->
                 var terminal = failure
                 try { unregisterPacketListener() } catch (unregisterFailure: Throwable) {
                     if (terminal == null) terminal = unregisterFailure
@@ -279,10 +285,11 @@ internal class ViewerEntityGlowSelections {
         for (entityId in entityIds) clear(ViewerEntityGlowKey(viewerId, entityId))
     }
 
-    /** Native owner only; old packet observers can only remove from their captured old map. */
-    fun detach(): Iterator<Pair<ViewerEntityGlowKey, WeakReference<Entity>>> {
+    /** Return null for an empty selection without advancing a potentially sparse iterator on Paper. */
+    fun detach(): Iterator<Pair<ViewerEntityGlowKey, WeakReference<Entity>>>? {
         val previous = selected
         selected = ConcurrentHashMap()
+        if (previous.isEmpty()) return null
         return sequence {
             for ((viewer, targets) in previous) {
                 for ((entityId, reference) in targets) yield(ViewerEntityGlowKey(viewer, entityId) to reference)

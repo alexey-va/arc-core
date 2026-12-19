@@ -9,10 +9,12 @@ import com.github.retrooper.packetevents.protocol.entity.data.EntityData
 import com.github.retrooper.packetevents.protocol.entity.data.EntityDataTypes
 import com.github.retrooper.packetevents.protocol.packettype.PacketType
 import com.github.retrooper.packetevents.protocol.player.User
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Player
 import ru.arc.paper.player.TestPaperPlugin
@@ -21,10 +23,13 @@ import ru.arc.paper.testing.MockBukkitTestRuntime
 import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
 import ru.arc.paper.testing.loadPlugin
 import ru.arc.paper.api.VisualPacketAdmission
+import ru.arc.paper.api.ArcNativeCleanupService
 import ru.arc.paper.runtime.PaperNativeCleanupServiceProvider
 import java.util.UUID
 import java.util.logging.Logger
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -65,12 +70,104 @@ class PaperViewerEntityGlowTest : FreeSpec({
         state.isSelected(viewers[1], 1) shouldBe true
         state.isSelected(viewers[2], 0) shouldBe true
         state.size shouldBe 895
-        val old = state.detach()
+        val old = checkNotNull(state.detach())
         state.size shouldBe 0
+        state.detach() shouldBe null
         state.select(ViewerEntityGlowKey(viewers[0], 7), entity)
         old.asSequence().count() shouldBe 895
         state.isSelected(viewers[0], 7) shouldBe true
         state.size shouldBe 1
+    }
+
+    "an empty owner closes on Paper exactly once without submitting to a stopped host" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val host = mockk<ArcNativeCleanupService>()
+            every { host.submit(any(), any()) } returns CompletableFuture.failedFuture<Void>(CancellationException())
+            val transport = RecordingTransport()
+            val glow = PaperViewerEntityGlow(paper.createSimplePlugin("GlowConsumer"), transport, host)
+            val closing = glow.closeAsync()
+            closing.isDone shouldBe true
+            closing.join() shouldBe null
+            glow.close()
+            glow.closeAsync().join() shouldBe null
+            glow.cleanupDrained().join() shouldBe null
+            verify(exactly = 0) { host.submit(any(), any()) }
+            transport.drainObservers shouldBe 1
+            transport.unregisterCalls shouldBe 1
+            transport.unregisterThread shouldBe Thread.currentThread()
+        }
+    }
+
+    "a clear with no selected pairs still waits for the packet drain and unregisters on the next Paper step" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.createSimplePlugin("GlowConsumer")
+            val viewer = paper.addPlayer("Viewer")
+            val target = paper.addPlayer("Target")
+            val transport = RecordingTransport().apply { deferCleanups = true }
+            paper.glowCleanup(1).use { cleanup ->
+                val glow = PaperViewerEntityGlow(plugin, transport, cleanup)
+                glow.set(viewer, target, true)
+                glow.set(viewer, target, false)
+                glow.trackedSelectionCount() shouldBe 0
+                val closing = glow.closeAsync()
+                paper.performTicks(2)
+                closing.isDone shouldBe false
+                transport.drainObservers shouldBe 1
+                CompletableFuture.runAsync { transport.forgetChannel(Any()) }.get(5, TimeUnit.SECONDS)
+                transport.unregisterCalls shouldBe 0
+                closing.isDone shouldBe false
+                paper.performTicks(1)
+                closing.isDone shouldBe true
+                closing.join() shouldBe null
+                transport.unregisterCalls shouldBe 1
+                transport.unregisterThread shouldBe Thread.currentThread()
+            }
+        }
+    }
+
+    "a stopped host rejects both active selections and unfinished clears even after detachment" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.createSimplePlugin("GlowConsumer")
+            val viewer = paper.addPlayer("Viewer")
+            val target = paper.addPlayer("Target")
+            val cleanup = paper.glowCleanup()
+            val selected = RecordingTransport()
+            val pending = RecordingTransport().apply { deferCleanups = true }
+            val first = PaperViewerEntityGlow(plugin, selected, cleanup)
+            val second = PaperViewerEntityGlow(plugin, pending, cleanup)
+            first.set(viewer, target, true)
+            second.set(viewer, target, true)
+            second.set(viewer, target, false)
+            cleanup.close()
+            for (glow in listOf(first, second)) {
+                val closing = glow.closeAsync()
+                closing.isCompletedExceptionally shouldBe true
+                (shouldThrow<CompletionException> { closing.join() }.cause is CancellationException) shouldBe true
+            }
+            pending.forgetChannel(Any())
+            second.closeAsync().isCompletedExceptionally shouldBe true
+            selected.unregisterCalls shouldBe 1
+            pending.unregisterCalls shouldBe 1
+            selected.drainObservers shouldBe 0
+            pending.drainObservers shouldBe 1
+        }
+    }
+
+    "a failed empty drain probe keeps its cause and reports listener cleanup failure" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val drainFailure = IllegalStateException("drain unavailable")
+            val unregisterFailure = IllegalStateException("unregister failed")
+            val transport = object : ViewerEntityGlowPacketTransport by RecordingTransport() {
+                override fun whenCleanupsDrained(callback: () -> Unit) { throw drainFailure }
+                override fun unregister(listener: PacketListenerCommon) { throw unregisterFailure }
+            }
+            val host = mockk<ArcNativeCleanupService>()
+            val glow = PaperViewerEntityGlow(paper.createSimplePlugin("GlowConsumer"), transport, host)
+            glow.closeAsync().isCompletedExceptionally shouldBe true
+            shouldThrow<CompletionException> { glow.closeAsync().join() }.cause shouldBe drainFailure
+            drainFailure.suppressed.single() shouldBe unregisterFailure
+            verify(exactly = 0) { host.submit(any(), any()) }
+        }
     }
 
     "selection is viewer-specific, false restores native glow, and close restores remaining viewers" {
@@ -485,12 +582,20 @@ private class RecordingTransport : ViewerEntityGlowPacketTransport {
     var failNativeFlags = false
     var unregistered = false
         private set
+    var unregisterCalls = 0
+        private set
+    var unregisterThread: Thread? = null
+        private set
+    var drainObservers = 0
+        private set
 
     override fun register(listener: PacketListenerCommon) {
         registered = listener
     }
 
     override fun unregister(listener: PacketListenerCommon) {
+        unregisterCalls++
+        unregisterThread = Thread.currentThread()
         if (registered === listener) {
             registered = null
             unregistered = true
@@ -502,6 +607,7 @@ private class RecordingTransport : ViewerEntityGlowPacketTransport {
     }
 
     override fun whenCleanupsDrained(callback: () -> Unit) {
+        drainObservers++
         if (deferCleanups) cleanupsDrained = callback else callback()
     }
 

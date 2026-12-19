@@ -494,6 +494,39 @@ class PaperPacketDisplayBudgetTest : FreeSpec({
         }
     }
 
+    "empty owner closes its transport once even after the host stops accepting work" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.loadPlugin<TestPaperPlugin>()
+            val cleanup = QueueCleanup()
+            val transport = BudgetTransport()
+            val displays = PaperPacketDisplays(plugin, transport, LifecycleTaskScope(TestTaskScheduler()),
+                fixedAudience(null, UUID.randomUUID()), cleanup = cleanup)
+            cleanup.work.close()
+            repeat(2) {
+                val done = displays.closeAsync()
+                done.isDone shouldBe true
+                done.join()
+            }
+            transport.transportCloses shouldBe 1
+        }
+    }
+
+    "a pending native retirement keeps an otherwise empty owner on the host budget" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.loadPlugin<TestPaperPlugin>()
+            val cleanup = QueueCleanup()
+            val transport = BudgetTransport()
+            val displays = PaperPacketDisplays(plugin, transport, LifecycleTaskScope(TestTaskScheduler()),
+                fixedAudience(null, UUID.randomUUID()), cleanup = cleanup)
+            val retired = displays.retireNative("test", List(5) { Unit }.iterator())
+            val done = displays.closeAsync()
+            done.isDone shouldBe false
+            transport.transportCloses shouldBe 0
+            cleanup.drain(retired, done)
+            transport.transportCloses shouldBe 1
+        }
+    }
+
     "host stop cancels incomplete cleanup and never reports successful drain" {
         MockBukkitTestRuntime.open().use { paper ->
             val plugin = paper.loadPlugin<TestPaperPlugin>()
@@ -594,6 +627,7 @@ private class QueueCleanup : ArcNativeCleanupService {
 }
 private class BudgetTransport : PacketDisplayTransport, PacketDisplayConnection {
     var closed = false
+    var transportCloses = 0
     var closeCalls = 0
     var drained = false
     var admission = CompletableFuture.completedFuture<Void>(null)
@@ -608,7 +642,7 @@ private class BudgetTransport : PacketDisplayTransport, PacketDisplayConnection 
     override fun nextEntityId(world: World) = ++next
     override fun connection(player: Player): PacketDisplayConnection = this
     override fun forget(player: Player) = Unit
-    override fun close() { closed = true }
+    override fun close() { transportCloses++; closed = true }
     override fun closeAsync(): CompletableFuture<Void> { closeCalls++; return terminal.copy() }
     override fun submit(desired: List<PacketDisplayFrame>, resetChunks: Set<Long>, resetAll: Boolean,
         desiredPassengers: Map<Int,List<Int>>, nativePassengerSnapshots: Map<Int,List<Int>>, liveVehicleIds: Set<Int>?) { frames.add(desired) }

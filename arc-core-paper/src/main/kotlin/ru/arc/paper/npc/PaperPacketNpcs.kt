@@ -299,15 +299,17 @@ class PaperPacketNpcs internal constructor(
             while (retirements.isNotEmpty()) yield(Unit)
         }.iterator()
         try {
-            cleanup.submit("packet-npcs", BooleanSupplier { if (closing.hasNext()) { closing.next(); false } else true })
-                .whenComplete { _, error ->
-                    var failure = error ?: retirementFailures.firstOrNull()
-                    try { transport.close() } catch (closeFailure: Throwable) {
-                        if (failure == null) failure = closeFailure else failure.addSuppressed(closeFailure)
-                    }
-                    epochs.clear(); resetChunks.clear(); resets.clear()
-                    if (failure == null) result.complete(null) else result.completeExceptionally(failure)
+            val idle = handles.isEmpty() && viewers.isEmpty() && retirements.isEmpty()
+            val drain = if (idle) CompletableFuture.completedFuture<Void>(null)
+            else cleanup.submit("packet-npcs", BooleanSupplier { if (closing.hasNext()) { closing.next(); false } else true })
+            drain.whenComplete { _, error ->
+                var failure = error ?: retirementFailures.firstOrNull()
+                try { transport.close() } catch (closeFailure: Throwable) {
+                    if (failure == null) failure = closeFailure else if (failure !== closeFailure) failure.addSuppressed(closeFailure)
                 }
+                epochs.clear(); resetChunks.clear(); resets.clear()
+                if (failure == null) result.complete(null) else result.completeExceptionally(failure)
+            }
         } catch (error: Throwable) {
             runCatching { transport.close() }.exceptionOrNull()?.let(error::addSuppressed)
             result.completeExceptionally(error)

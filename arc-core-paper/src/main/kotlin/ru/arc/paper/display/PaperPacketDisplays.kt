@@ -472,6 +472,9 @@ class PaperPacketDisplays internal constructor(
         completion?.let { return it.copy() }
         val result = CompletableFuture<Void>()
         completion = result
+        // A submission may leave the polling set while the capture tasks are being retired.
+        val cleanupFailures = ConcurrentHashMap.newKeySet<Throwable>()
+        terminalFailures = cleanupFailures
         closed = true
         staticFrames = null
         capture?.cancel(false)
@@ -485,21 +488,21 @@ class PaperPacketDisplays internal constructor(
             for ((id, state) in viewers) { track(state.connection.closeAsync()); viewers.remove(id, state); yield(Unit) }
             while (submissions.isNotEmpty()) yield(Unit)
         }.iterator()
-        var failed: Throwable? = null
-        // Capture future failures independently from the polling set: completion callbacks can
-        // remove an already-failed connection before the next native quantum.
-        val cleanupFailures = ConcurrentHashMap.newKeySet<Throwable>()
-        terminalFailures = cleanupFailures
         try {
-            cleanup.submit("packet-displays", BooleanSupplier {
+            // Do not advance the cursor inline. Even hasNext() can run a participant's close step.
+            val idle = captureParticipants.isEmpty() && audienceGroups.isEmpty() && handles.isEmpty() &&
+                viewers.isEmpty() && submissions.isEmpty()
+            val drain = if (idle) CompletableFuture.completedFuture<Void>(null)
+            else cleanup.submit("packet-displays", BooleanSupplier {
                 if (closing.hasNext()) { closing.next(); false } else true
-            }).whenComplete { _, failure ->
-                failed = failure ?: cleanupFailures.firstOrNull()
+            })
+            drain.whenComplete { _, failure ->
+                var failed = failure ?: cleanupFailures.firstOrNull()
                 try { transport.close() } catch (error: Throwable) {
-                    if (failed == null) failed = error else failed!!.addSuppressed(error)
+                    if (failed == null) failed = error else if (failed !== error) failed.addSuppressed(error)
                 }
                 resetChunks.clear(); resetViewers.clear(); viewerEpochs.clear()
-                if (failed == null) result.complete(null) else result.completeExceptionally(failed!!)
+                if (failed == null) result.complete(null) else result.completeExceptionally(failed)
             }
         } catch (failure: Throwable) {
             runCatching { transport.close() }.exceptionOrNull()?.let(failure::addSuppressed)
