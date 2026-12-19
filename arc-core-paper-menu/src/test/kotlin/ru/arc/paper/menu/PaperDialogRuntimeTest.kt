@@ -165,7 +165,7 @@ class PaperDialogRuntimeTest : FreeSpec({
                 }
                 runtime.beginFlow(player)
                 runtime.openInFlow(player, PaperDialogScreen(Component.text("Panel"), id = "panel", buttons = listOf(button("shop") { shop() })))
-                screen.exitButton?.label shouldBe Component.translatable("mco.selectServer.close", NamedTextColor.WHITE)
+                screen.exitButton?.label shouldBe Component.translatable("mco.notification.dismiss", "Закрыть", NamedTextColor.WHITE)
                 screen.exitButton?.tooltip shouldBe screen.exitButton?.label
                 screen.exitButton?.width shouldBe 200
                 click(PaperDialogActionId.of("shop"))
@@ -378,7 +378,7 @@ class PaperDialogRuntimeTest : FreeSpec({
                 root()
                 click("settings")
                 runtime.openInFlow(player, displayed.copy(exitButton = null), null, {}, true)
-                displayed.exitButton?.label shouldBe Component.translatable("mco.selectServer.close", NamedTextColor.WHITE)
+                displayed.exitButton?.label shouldBe Component.translatable("mco.notification.dismiss", "Закрыть", NamedTextColor.WHITE)
                 displayed.exitButton?.tooltip shouldBe displayed.exitButton?.label
                 click(requireNotNull(displayed.exitButton).id.value)
                 verify(exactly = 3) { player.closeDialog() }

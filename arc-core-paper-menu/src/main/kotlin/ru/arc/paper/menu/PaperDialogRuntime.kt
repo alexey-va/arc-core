@@ -548,7 +548,9 @@ class PaperDialogRuntime internal constructor(
         val exit = screen.exitButton
         val key = if (screen.id == "dialog") screen.title.toString() else screen.id
         val returns = !closeOnEscape && history(player, create = false)?.hasPreviousAfterShow(owner, key) == true
-        val caption = Component.translatable(if (returns) "gui.back" else "mco.selectServer.close", NamedTextColor.WHITE)
+        // Minecraft 26.3 removes mco.selectServer.close after loading its language packs.
+        val caption = if (returns) Component.translatable("gui.back", NamedTextColor.WHITE)
+        else Component.translatable("mco.notification.dismiss", "Закрыть", NamedTextColor.WHITE)
         val label = if (returns) Component.text("‹ ", NamedTextColor.WHITE).append(caption) else caption
         return PaperDialogButton(id,
             label = exit?.label ?: label,
