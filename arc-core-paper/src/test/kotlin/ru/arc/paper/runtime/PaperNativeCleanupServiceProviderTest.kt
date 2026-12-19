@@ -4,10 +4,14 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.shouldBe
 import org.bukkit.Bukkit
+import org.bukkit.event.server.PluginDisableEvent
+import org.mockbukkit.mockbukkit.ServerMock
 import ru.arc.core.PaperArcRuntime
 import ru.arc.core.Tasks
 import ru.arc.paper.api.ArcNativeCleanupService
 import ru.arc.paper.testing.MockBukkitTestRuntime
+import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletionException
 import java.util.concurrent.atomic.AtomicReference
 
@@ -50,6 +54,7 @@ class PaperNativeCleanupServiceProviderTest : FreeSpec({
             val host = paper.createSimplePlugin("ArcCore")
             val consumer = paper.createSimplePlugin("ArcCrates")
             PaperNativeCleanupServiceProvider(host, 2, 1_000_000L) { 0L }.use { service ->
+                paper.server.isStopping shouldBe false
                 var remaining = 5
                 val cleanup = service.submit("ArcCrates:shutdown") { --remaining == 0 }.toCompletableFuture()
                 try {
@@ -63,6 +68,55 @@ class PaperNativeCleanupServiceProviderTest : FreeSpec({
                     paper.performTicks(1)
                     cleanup.join() shouldBe null
                 } finally { Tasks.reset() }
+            }
+        }
+    }
+
+    "server stop cancels pending cleanup before consumer disable and rejects new work while still registered" {
+        failOnUnsupportedMockBukkitOperation {
+            val server = object : ServerMock() {
+                var stopping = false
+                override fun isStopping(): Boolean = stopping
+            }
+            MockBukkitTestRuntime.open(server).use { paper ->
+                val host = paper.createSimplePlugin("ArcCore")
+                val consumer = paper.createSimplePlugin("ArcCrates")
+                val service = PaperNativeCleanupServiceProvider(host, 2, 1_000_000L) { 0L }
+                val observations = mutableListOf<String>()
+                var steps = 0
+                val failure = IllegalStateException("native failure")
+                val failed = service.submit("failed") { throw failure }.toCompletableFuture()
+                val pending = service.submit("pending") { steps++; false }.toCompletableFuture()
+                pending.whenComplete { _, _ ->
+                    observations += "pending:enabled=${consumer.isEnabled}:primary=${Bukkit.isPrimaryThread()}"
+                }
+                paper.performTicks(1)
+                pending.isDone shouldBe false
+                steps shouldBe 1
+
+                // Paper fires this before onDisable. MockBukkit 4.116.3 fires it afterwards.
+                server.stopping = true
+                paper.callEvent(PluginDisableEvent(consumer))
+                pending.isCompletedExceptionally shouldBe true
+                (shouldThrow<CompletionException> { pending.join() }.cause is CancellationException) shouldBe true
+                shouldThrow<CompletionException> { failed.join() }.cause shouldBe failure
+                observations shouldBe listOf("pending:enabled=true:primary=true")
+
+                val retained = checkNotNull(server.servicesManager.load(ArcNativeCleanupService::class.java))
+                retained shouldBe service
+                val late = retained.submit("from-disable") { steps++; true }.toCompletableFuture()
+                late.whenComplete { _, _ -> observations += "late" }
+                late.isCompletedExceptionally shouldBe true
+                (shouldThrow<CompletionException> { late.join() }.cause is CancellationException) shouldBe true
+                observations shouldBe listOf("pending:enabled=true:primary=true", "late")
+
+                server.pluginManager.disablePlugin(consumer)
+                service.close()
+                service.close()
+                paper.performTicks(3)
+                server.servicesManager.load(ArcNativeCleanupService::class.java) shouldBe null
+                steps shouldBe 1
+                observations shouldBe listOf("pending:enabled=true:primary=true", "late")
             }
         }
     }

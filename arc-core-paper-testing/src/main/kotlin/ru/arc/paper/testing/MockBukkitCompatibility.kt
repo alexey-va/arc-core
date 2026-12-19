@@ -192,6 +192,9 @@ internal class ArcPlayerMock(
 internal class ArcServerMock : ServerMock() {
     private val sequence = AtomicInteger()
 
+    // The default runtime models an active server, including individual plugin disables.
+    override fun isStopping(): Boolean = false
+
     override fun addPlayer(): PlayerMock = addPlayer("Player${sequence.incrementAndGet()}")
 
     override fun addPlayer(name: String): PlayerMock = ArcPlayerMock(this, name).also(::addPlayer)

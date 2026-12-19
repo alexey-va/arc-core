@@ -1,6 +1,11 @@
 package ru.arc.paper.runtime
 
 import org.bukkit.Bukkit
+import org.bukkit.event.EventHandler
+import org.bukkit.event.EventPriority
+import org.bukkit.event.HandlerList
+import org.bukkit.event.Listener
+import org.bukkit.event.server.PluginDisableEvent
 import org.bukkit.plugin.Plugin
 import org.bukkit.plugin.ServicePriority
 import ru.arc.core.BudgetedTaskQueue
@@ -27,6 +32,15 @@ class PaperNativeCleanupServiceProvider internal constructor(
     private val queue = BudgetedTaskQueue(scope, maximumSteps, maximumNanos, nanoTime)
     private var closed = false
 
+    private val shutdownListener = object : Listener {
+        @EventHandler(priority = EventPriority.LOWEST)
+        fun onPluginDisable(event: PluginDisableEvent) {
+            // A full stop has no next tick. Cancel before Paper closes consumer classloaders,
+            // but keep the service registered to reject work submitted from onDisable.
+            if (event.plugin.server.isStopping) queue.close()
+        }
+    }
+
     init {
         requirePrimaryThread()
         var registered = false
@@ -36,8 +50,10 @@ class PaperNativeCleanupServiceProvider internal constructor(
             }
             services.register(ArcNativeCleanupService::class.java, this, plugin, ServicePriority.Normal)
             registered = true
+            plugin.server.pluginManager.registerEvents(shutdownListener, plugin)
         } catch (failure: Throwable) {
             closed = true
+            runCatching { HandlerList.unregisterAll(shutdownListener) }.onFailure(failure::addSuppressed)
             if (registered) runCatching { services.unregister(ArcNativeCleanupService::class.java, this) }
             queue.close()
             scope.close()
@@ -66,6 +82,7 @@ class PaperNativeCleanupServiceProvider internal constructor(
                 if (failure == null) failure = error else failure!!.addSuppressed(error)
             }
         }
+        attempt { HandlerList.unregisterAll(shutdownListener) }
         attempt { services.unregister(ArcNativeCleanupService::class.java, this) }
         attempt(queue::close)
         attempt(scope::close)
