@@ -40,15 +40,26 @@ def check(paper, runner, *, profile=False, crash=False, restarts=()):
         not profile and re.search(r"(?m)^Filtering test files with patterns:", plain)
     ):
         raise ValueError("Unexpected Plugwright filter")
+    # Plugwright reports success when an imported spec registers no tests.
+    # An unrelated file can still make the overall total positive.
+    sections = re.split(r"(?m)^Running tests from: (.+?[.]spec[.]js)$", plain)
+    files = sections[1::2]
+    found = re.findall(r"(?m)^Found (\d+) test file\(s\)", plain)
+    if not files or found != [str(len(files))]:
+        raise ValueError(f"Plugwright found {found} test files but reported {len(files)}")
+    started = 0
+    for file, output in zip(files, sections[2::2]):
+        cases = re.findall(r"(?m)^  Test: .+", output)
+        if not cases:
+            raise ValueError(f"No Plugwright tests ran in {file}")
+        started += len(cases)
     if profile:
         # Plugwright uses OR between patterns and succeeds even if one entire spec disappears.
         filters = re.findall(r"(?m)^Filtering test files with patterns: (.+)$", plain)
         if len(filters) != 1:
             raise ValueError(f"Expected one explicit Plugwright profile, got {len(filters)}")
         selected = set(json.loads(filters[0]))
-        sections = re.split(r"(?m)^Running tests from: (.+?)[.]spec[.]js$", plain)
-        ran = {Path(file).name for file, output in zip(sections[1::2], sections[2::2])
-               if re.search(r"(?m)^  Test: ", output)}
+        ran = {Path(file).name.removesuffix(".spec.js") for file in files}
         if not selected or selected != ran:
             raise ValueError(f"Plugwright selected {sorted(selected)}, executed {sorted(ran)}")
     # ARC's crash profile deliberately halts the initial JVM. Plugwright 2.0.4
@@ -60,8 +71,8 @@ def check(paper, runner, *, profile=False, crash=False, restarts=()):
     if len(counts) != 1:
         raise ValueError(f"Expected one Plugwright summary, got {len(counts)}")
     total, passed, failed = map(int, counts[0])
-    if not total or passed != total or failed:
-        raise ValueError(f"Plugwright total={total} passed={passed} failed={failed}")
+    if total != started or passed != total or failed:
+        raise ValueError(f"Plugwright tests started={started} total={total} passed={passed} failed={failed}")
     print(f"Paper 26.3 build 277: {passed} Plugwright tests passed")
 
 

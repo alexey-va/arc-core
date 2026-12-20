@@ -17,8 +17,10 @@ bash "$fixture/run.sh" build/plugwright --shared-client plugwrightTest
 
 The runner stages the suite with the shared npm lock under the same Gradle
 module as the server. `--shared-client=e2e-host` selects the host suite.
-`--profile` requires all explicitly selected files to run. The ordinary
-gate rejects filters, empty runs, plugin linkage errors and failed scenarios.
+Every discovered spec must execute at least one test. The runner compares
+the file and scenario counts with Plugwright’s report, including unfiltered
+runs. Only `--profile` permits file selection and every requested file must
+run. Name filters, plugin linkage errors and failed scenarios fail CI.
 
 For a server-only check, stage the test plugin and its providers under
 `build/paper-test/plugins`. Run `python3 "$PAPER_PROBE_RUN" --marker '[Plugin] CHECK_OK'`.
