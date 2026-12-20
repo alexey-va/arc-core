@@ -12,16 +12,24 @@ allprojects {
         }
     }
 
-    // MockBukkit aborts an unsupported API as a JUnit assumption. Gradle can
-    // then report a passing suite although the assertion never ran.
+    // Kotest can report a MockBukkit abort as a bare <skipped/> with no exception.
+    // Only suites also run with their private inputs in a second job may opt out.
+    def external = providers.environmentVariable('PAPER_EXTERNAL_TEST_SUITES').getOrElse('').tokenize().toSet()
     tasks.withType(Test).configureEach {
+        inputs.property('paperExternalTestSuites', external.toList().sort())
         doLast {
             def reportsDir = reports.junitXml.outputLocation.get().asFile
             def aborted = reportsDir.listFiles()?.findAll { file ->
-                file.name.startsWith('TEST-') && file.name.endsWith('.xml') &&
-                    file.getText('UTF-8').contains('type="org.mockbukkit.mockbukkit.exception.UnimplementedOperationException"')
+                if (!file.name.startsWith('TEST-') || !file.name.endsWith('.xml')) return false
+                def xml = file.getText('UTF-8')
+                if (!xml.contains('<skipped')) return false
+                def suite = new groovy.xml.XmlSlurper(false, false).parseText(xml)
+                def skipped = suite.testcase.skipped
+                skipped.size() && (!external.contains(suite.@name.text()) || skipped.any {
+                    it.@type.text() == 'org.mockbukkit.mockbukkit.exception.UnimplementedOperationException'
+                })
             }
-            if (aborted) throw new GradleException("MockBukkit aborted tests in ${aborted*.name}")
+            if (aborted) throw new GradleException("Unexpected skipped Paper tests in ${aborted*.name}")
         }
     }
 }
