@@ -23,3 +23,7 @@ if [[ "${PAPER_E2E_ARC:-true}" == true ]]; then
   fetch ARC d9b2e732244b835fd58bf60c8d77db92e9c20ce326c8c3b906ace47a4cb45a40 \
     https://repo.rus-crafting.ru/grocermc/ru/ruscrafting/ARC/1.4.654/ARC-1.4.654.jar
 fi
+if [[ "${PAPER_E2E_REDIS_ECONOMY:-false}" == true ]]; then
+  fetch rediseconomy-4.5.12 7ccd1c5fbc43ab1a3345f4c9705b71aa39fbbbd457647c1808629bc86884e51f \
+    https://repo.rus-crafting.ru/grocermc/ru/ruscrafting/thirdparty/rediseconomy/4.5.12/rediseconomy-4.5.12.jar
+fi

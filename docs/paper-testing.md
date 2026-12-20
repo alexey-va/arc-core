@@ -9,6 +9,36 @@ plugins. It pins the compatible test runtime pair used by this checkout:
 The module is a test dependency. It must never be shaded into or added to a
 production plugin runtime.
 
+## Reproduce the 26.3 checks
+
+From a sibling plugin, use Java 25 and the same arc-core revision as the
+workflow. Run a specific suite with the shared test classpath.
+
+```bash
+./gradlew --init-script ../arc-core/.github/actions/paper-tests/paper263.init.gradle \
+  test --tests 'your.package.YourTest'
+```
+
+The init script only substitutes test and integration dependencies. An
+unexpected skipped case fails CI. A unit job may list fully qualified suites
+in `PAPER_EXTERNAL_TEST_SUITES` only when another job runs the missing cases
+with private profiles or downloaded fixtures. Keep that job strict.
+
+For plugins using the standard Plugwright layout, prepare the pinned
+Paper server, PacketEvents and providers from the plugin root.
+
+```bash
+kit=../arc-core/.github/actions/paper-e2e
+bash "$kit/prepare.sh"
+bash "$kit/run.sh" build/plugwright plugwrightTest
+```
+
+Use `PAPER_E2E_ARC=false` for the standalone ArcCore fixture. For a profile
+with RedisEconomy, prepare with `PAPER_E2E_REDIS_ECONOMY=true` and pass
+`-Pe2eRedisEconomyJar=build/paper-e2e/rediseconomy-4.5.12.jar` to the runner.
+The composite action sets this property in CI. Use only a disposable Redis
+instance and the plugin's own fixture settings.
+
 ## Add the test-kit
 
 With the normal `includeBuild("../arc-core")` composite:

@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 
-def check(paper, runner, *, profile=False, crash=False):
+def check_server(paper, runner=""):
     versions = re.findall(r"Starting minecraft server version (\S+)", paper)
     if versions != ["26.3"] or "Implementing API version 26.3.build.277-stable" not in paper:
         raise ValueError(f"Expected Paper 26.3 build 277, observed {versions}")
@@ -20,6 +20,17 @@ def check(paper, runner, *, profile=False, crash=False):
     )
     if failure:
         raise ValueError(f"Paper startup/linkage failure: {failure.group()}")
+
+
+def check(paper, runner, *, profile=False, crash=False, restarts=()):
+    check_server(paper, runner)
+    # A replacement process logs to its own file. Its errors disappear from
+    # latest.log at the next boot and never reach Plugwright's initial console.
+    for restart in restarts:
+        try:
+            check_server(restart.read_text())
+        except ValueError as error:
+            raise ValueError(f"{restart.name}: {error}") from error
     # Plugwright 2.0.4 also prints 'All tests passed!' when a filter selects nothing.
     plain = re.sub(r"\x1b\[[0-9;]*m", "", runner)
     if re.search(r"(?m)^\s*Test: .* - SKIPPED \(filter:", plain) or (
@@ -54,5 +65,9 @@ def check(paper, runner, *, profile=False, crash=False):
 if __name__ == "__main__":
     log = Path(sys.argv[1])
     run = log.parents[1]
+    crash = os.getenv("ARC_CONTRACT_CRASH_FIXTURE") == "1"
+    restarts = sorted((run / "crash-probe-logs").glob("generation-*.log")) if crash else []
+    if crash and not restarts:
+        raise ValueError("Missing Paper restart logs for the crash profile")
     check(log.read_text(), run.with_name(run.name + "-e2e.log").read_text(),
-          profile="--profile" in sys.argv, crash=os.getenv("ARC_CONTRACT_CRASH_FIXTURE") == "1")
+          profile="--profile" in sys.argv, crash=crash, restarts=restarts)

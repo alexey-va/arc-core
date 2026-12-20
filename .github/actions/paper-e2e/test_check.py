@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 
 from check import check
 
@@ -19,6 +21,14 @@ class PaperRunTest(unittest.TestCase):
                     PAPER + "\nFailed to register events for Example"):
             with self.subTest(log=log), self.assertRaises(ValueError):
                 check(log, SUMMARY)
+
+    def test_a_healthy_final_boot_does_not_hide_broken_linkage_on_an_earlier_restart(self):
+        with tempfile.TemporaryDirectory() as root:
+            first, final = (Path(root) / f"generation-{n}.log" for n in (1, 2))
+            first.write_text(PAPER + "\njava.lang.NoSuchFieldError: SWING_ANIMATION")
+            final.write_text(PAPER)
+            with self.assertRaisesRegex(ValueError, "generation-1.log: .*NoSuchFieldError"):
+                check(PAPER, SUMMARY, crash=True, restarts=[first, final])
 
     def test_no_match_and_partial_runs_are_not_a_pass(self):
         for output in ("", "Total: 0\nPassed: 0\nFailed: 0\nAll tests passed!",

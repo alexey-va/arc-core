@@ -4,4 +4,9 @@ runs:
   using: composite
   steps:
     - shell: bash
-      run: echo "PAPER_TEST_INIT=$GITHUB_ACTION_PATH/paper263.init.gradle" >> "$GITHUB_ENV"
+      run: |
+        echo "PAPER_TEST_INIT=$GITHUB_ACTION_PATH/paper263.init.gradle" >> "$GITHUB_ENV"
+        # Retry transient Maven requests only. Leave explicit Gradle settings intact.
+        if [[ -z "${GRADLE_OPTS:-}" ]]; then
+          echo "GRADLE_OPTS=-Dorg.gradle.internal.repository.max.tentatives=5 -Dorg.gradle.internal.repository.initial.backoff=2000" >> "$GITHUB_ENV"
+        fi
