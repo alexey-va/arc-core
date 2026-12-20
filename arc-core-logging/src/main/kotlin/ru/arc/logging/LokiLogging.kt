@@ -3,6 +3,8 @@ package ru.arc.logging
 import org.apache.logging.log4j.Level
 import org.apache.logging.log4j.LogManager
 import org.apache.logging.log4j.core.Logger
+import org.apache.logging.log4j.core.appender.AsyncAppender
+import org.apache.logging.log4j.core.config.AppenderRef
 import org.apache.logging.log4j.core.config.Configuration
 import org.apache.logging.log4j.core.config.ConfigurationListener
 import org.apache.logging.log4j.core.filter.BurstFilter
@@ -17,6 +19,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.time.Duration
 import java.util.IdentityHashMap
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
@@ -49,7 +52,8 @@ object LokiLogging {
     private var installState: InstallState? = null
 
     private val reconfigurationListeners = IdentityHashMap<Configuration, ConfigurationListener>()
-    private val ownedAppenders = IdentityHashMap<Configuration, IdentityHashMap<LokiAppender, LokiTransport>>()
+    private val ownedAppenders = IdentityHashMap<Configuration, MutableMap<String, LokiTransport>>()
+    private val stopBudgetNanos = TimeUnit.SECONDS.toNanos(10)
     private var generation = 0L
 
     @JvmStatic
@@ -115,15 +119,17 @@ object LokiLogging {
         }
         reconfigurationListeners.forEach { (configuration, listener) -> attempt { configuration.removeListener(listener) } }
         reconfigurationListeners.clear()
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        val deadline = System.nanoTime() + stopBudgetNanos
         val stops = mutableListOf<FutureTask<Unit>>()
         ownedAppenders.forEach { (configuration, appenders) ->
-            appenders.forEach { (appender, transport) ->
+            appenders.values.forEach { transport ->
+                val appender = transport.queue
                 (configuration.loggers.values + configuration.rootLogger).forEach { logger ->
                     attempt { if (logger.appenders[appender.name] === appender) logger.removeAppender(appender.name) }
                 }
                 attempt { configuration.appenders.remove(appender.name, appender) }
-                attempt { stops += transport.stop(appender, deadline) }
+                attempt { configuration.appenders.remove(transport.sink.name, transport.sink) }
+                attempt { stops += transport.stop(deadline) }
             }
         }
         ownedAppenders.clear()
@@ -192,46 +198,20 @@ object LokiLogging {
         appenderName: String,
     ): Boolean {
         return try {
-            val labels = parseLabels(module.labels)
             val rootLogger = LogManager.getRootLogger() as Logger
             val configuration = rootLogger.context.configuration
             registerReconfigurationListener(configuration)
-            val layout = buildLayout(module, configuration)
             val lokiLevel = module.lokiLevel.toLog4j()
-
-            val filter =
-                BurstFilter
-                    .newBuilder()
-                    .setLevel(lokiLevel)
-                    .setRate(module.rate.toFloat())
-                    .setMaxBurst(module.maxBurst.toLong())
-                    .build()
-
-            val appender =
-                configuration.getAppender(appenderName) as? LokiAppender
-                    ?: LokiAppender
-                        .newBuilder()
-                        .apply {
-                            host = module.host
-                            port = module.port
-                            setLabels(labels)
-                            setHeaders(emptyArray())
-                            setMetadata(emptyArray<StructuredMetadata>())
-                            name = appenderName
-                            setLayout(layout)
-                            setFilter(filter)
-                        }.build()
-                        .also {
-                            val transport = LokiTransport()
-                            ownedAppenders.getOrPut(configuration) { IdentityHashMap() }[it] = transport
-                            it.setMonitoringModule(transport)
-                            it.start()
-                            configuration.addAppender(it)
-                        }
-
-            if (!appender.isStarted) {
-                appender.start()
+            val routes = ownedAppenders.getOrPut(configuration) { mutableMapOf() }
+            val route = routes.getOrPut(appenderName) {
+                createTransport(module, configuration, appenderName)
             }
+            val appender = route.queue
+            check(
+                configuration.appenders[appenderName] === appender &&
+                    configuration.appenders[route.sink.name] === route.sink &&
+                    appender.isStarted && route.sink.isStarted,
+            ) { "Loki appender was stopped or replaced" }
 
             when (target) {
                 LokiAttachTarget.LOGGER_PREFIX -> {
@@ -266,6 +246,65 @@ object LokiLogging {
         }
     }
 
+    private fun createTransport(
+        module: LoggingModuleConfig,
+        configuration: Configuration,
+        appenderName: String,
+    ): LokiTransport {
+        val sinkName = "$appenderName-Transport"
+        check(appenderName !in configuration.appenders && sinkName !in configuration.appenders) {
+            "Loki appender name already in use"
+        }
+        // Tjahzi caches its encoder and the entire ring buffer in a ThreadLocal on every
+        // logging thread. Keep it on a Log4j dispatcher that retires with this generation.
+        val queue = AsyncAppender.newBuilder()
+            .setName(appenderName)
+            .setConfiguration(configuration)
+            .setAppenderRefs(arrayOf(AppenderRef.createAppenderRef(sinkName, null, null)))
+            .setBufferSize(4096)
+            .setBlocking(false)
+            .setFilter(
+                BurstFilter.newBuilder()
+                    .setLevel(module.lokiLevel.toLog4j())
+                    .setRate(module.rate.toFloat())
+                    .setMaxBurst(module.maxBurst.toLong())
+                    .build(),
+            )
+            .build()
+        val builder = LokiAppender.newBuilder()
+            .apply {
+                host = module.host
+                port = module.port
+                setLabels(parseLabels(module.labels))
+                setHeaders(emptyArray())
+                setMetadata(emptyArray<StructuredMetadata>())
+                name = sinkName
+                setLayout(buildLayout(module, configuration))
+            }
+        // Netty touches its own thread-local allocator during build, before the first log event.
+        // Confine that cache to this one setup call as well. Keep Log4j registration on the caller.
+        val sink = CompletableFuture.supplyAsync(builder::build) { task ->
+            Thread.ofVirtual().name("arc-loki-build").start(task)
+        }.join()
+        val route = LokiTransport(sink, queue)
+        try {
+            sink.setMonitoringModule(route)
+            sink.start()
+            configuration.addAppender(sink)
+            check(sink.isStarted && configuration.appenders[sinkName] === sink) { "Loki transport unavailable" }
+            queue.start()
+            configuration.addAppender(queue)
+            check(queue.isStarted && configuration.appenders[appenderName] === queue) { "Loki queue unavailable" }
+            return route
+        } catch (failure: Throwable) {
+            configuration.appenders.remove(queue.name, queue)
+            configuration.appenders.remove(sink.name, sink)
+            val deadline = System.nanoTime() + stopBudgetNanos
+            runCatching { route.stop(deadline).awaitLokiStop(deadline) }.exceptionOrNull()?.let(failure::addSuppressed)
+            throw failure
+        }
+    }
+
     private fun parseLabels(labels: Map<String, String>): Array<Label> =
         labels
             .entries
@@ -290,7 +329,7 @@ object LokiLogging {
  * consumes its stop budget, stop() can still return before that loop has terminated.
  * Keep the standard counters and record the actual sender, even for the final batch.
  */
-internal class LokiTransport : StandardMonitoringModule() {
+internal class LokiTransport(val sink: LokiAppender, val queue: AsyncAppender) : StandardMonitoringModule() {
     @Volatile private var sender: Thread? = null
 
     override fun incrementSentHttpRequests(bytes: Int) {
@@ -303,9 +342,13 @@ internal class LokiTransport : StandardMonitoringModule() {
         super.incrementHttpConnectAttempts()
     }
 
-    fun stop(appender: LokiAppender, deadline: Long): FutureTask<Unit> {
+    fun stop(deadline: Long): FutureTask<Unit> {
         val stop = FutureTask<Unit> {
-            appender.stop()
+            try {
+                if (queue.isStarted) queue.stop()
+            } finally {
+                if (!sink.isStopped) sink.stop()
+            }
             val worker = sender
             if (worker != null && worker.isAlive) {
                 check(worker.join(Duration.ofNanos(deadline - System.nanoTime()))) {
