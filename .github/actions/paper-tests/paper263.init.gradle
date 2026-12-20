@@ -12,6 +12,28 @@ allprojects {
         }
     }
 
+    // A project with storage tests must exercise the runner's service. A sibling's XML
+    // cannot satisfy this task, and a NO-SOURCE task never reaches doFirst or doLast.
+    afterEvaluate {
+        if (!tasks.names.contains('integrationTest')) return
+        def storage = tasks.named('integrationTest', Test)
+        def verify = tasks.register('verifyIntegrationTestExecution') {
+            doLast {
+                def suite = storage.get()
+                if (suite.state.failure != null) return // Preserve the original test failure.
+                def reports = suite.reports.junitXml.outputLocation.asFileTree.matching { include 'TEST-*.xml' }
+                def hasCases = reports.any { new groovy.xml.XmlSlurper(false, false).parse(it).testcase.size() > 0 }
+                if (suite.state.skipped || !hasCases) {
+                    throw new GradleException("No integration test cases executed for ${suite.path}")
+                }
+            }
+        }
+        storage.configure {
+            outputs.upToDateWhen { false }
+            finalizedBy(verify)
+        }
+    }
+
     // Kotest can report a MockBukkit abort as a bare <skipped/> with no exception.
     // Only suites also run with their private inputs in a second job may opt out.
     def external = providers.environmentVariable('PAPER_EXTERNAL_TEST_SUITES').getOrElse('').tokenize().toSet()
@@ -53,7 +75,7 @@ allprojects {
                 if (!xml.contains('<skipped')) return false
                 def suite = new groovy.xml.XmlSlurper(false, false).parseText(xml)
                 def skipped = suite.testcase.skipped
-                skipped.size() && (!external.contains(suite.@name.text()) || skipped.any {
+                skipped.size() && (name != 'test' || !external.contains(suite.@name.text()) || skipped.any {
                     it.@type.text() == 'org.mockbukkit.mockbukkit.exception.UnimplementedOperationException'
                 })
             }

@@ -98,6 +98,13 @@ core release repeats both gates before publishing, even when branch protection
 already required the CI jobs. A missing Docker daemon is a failed integration
 job, never a skipped or successful suite.
 
+The shared 26.3 profile forces each Gradle `integrationTest` task to execute
+against the current runner's services. Compiled classes and unit results can
+still use the build cache. Each selected module must produce a JUnit report
+with at least one test case and no skips. A missing source set, a disabled
+task or another module's report cannot satisfy this check.
+`PAPER_EXTERNAL_TEST_SUITES` applies only to the ordinary `test` task.
+
 ## Paper 26.3
 
 CI runs JVM tests with Paper API 26.3 build 277 and MockBukkit 4.134.1.
