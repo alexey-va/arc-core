@@ -50,6 +50,8 @@ jobs:
           distribution: temurin
           java-version: "25"
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Check that the Paper profile rejects shadowed classes and undiscoverable tests
+        run: python3 -B .github/actions/paper-tests/test_profile.py
       - run: ./gradlew --init-script .github/actions/paper-tests/paper263.init.gradle --build-cache testAll
       - name: Save unit test reports
         if: always()

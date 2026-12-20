@@ -17,6 +17,34 @@ allprojects {
     def external = providers.environmentVariable('PAPER_EXTERNAL_TEST_SUITES').getOrElse('').tokenize().toSet()
     tasks.withType(Test).configureEach {
         inputs.property('paperExternalTestSuites', external.toList().sort())
+        def production = project.extensions.findByName('sourceSets')?.findByName('main')?.output?.classesDirs
+        doFirst {
+            // A test double with the same binary name replaces the real class on the test classpath.
+            def mainRoots = production?.files?.findAll { it.directory } ?: []
+            def bytecode = java.lang.classfile.ClassFile.of()
+            def annotations = java.lang.classfile.Attributes.runtimeVisibleAnnotations()
+            def voidTests = [
+                'Lorg/junit/Test;', 'Lorg/junit/jupiter/api/Test;', 'Lorg/junit/jupiter/api/RepeatedTest;',
+                'Lorg/junit/jupiter/params/ParameterizedTest;', 'Lorg/junit/jupiter/api/TestTemplate;'
+            ] as Set
+            testClassesDirs.asFileTree.matching { include '**/*.class' }.visit { entry ->
+                if (entry.directory || entry.name == 'module-info.class') return
+                def binary = entry.relativePath.pathString
+                if (mainRoots.any { new File(it, binary).isFile() }) {
+                    throw new GradleException("Test class shadows production: $binary")
+                }
+                // Jupiter can silently omit a Kotlin expression-body test whose inferred return type is not void.
+                def model = bytecode.parse(entry.file.toPath())
+                model.methods().each { method ->
+                    if (method.methodType().stringValue().endsWith(')V')) return
+                    def visible = method.findAttribute(annotations).orElse(null)
+                    if (visible?.annotations()?.any { voidTests.contains(it.className().stringValue()) }) {
+                        def owner = model.thisClass().asInternalName().replace('/', '.')
+                        throw new GradleException("JUnit test must return void: ${owner}.${method.methodName().stringValue()}")
+                    }
+                }
+            }
+        }
         doLast {
             def reportsDir = reports.junitXml.outputLocation.get().asFile
             def aborted = reportsDir.listFiles()?.findAll { file ->
