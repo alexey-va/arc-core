@@ -35,10 +35,16 @@ jobs:
           printf 'version=%s\n' "${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
       - name: Verify Docker daemon
         run: docker info
-      - name: Run release gates
-        run: ./gradlew clean testAll integrationTestAll
+      - name: Test release coordinates on Paper 26.3, Redis and MySQL
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          ./gradlew --init-script .github/actions/paper-tests/paper263.init.gradle \
+            -PreleaseVersion="$RELEASE_VERSION" -PpublicationGroup=ru.ruscrafting.arc \
+            clean testAll integrationTestAll
+      # Reuse the tested build. Running clean and testAll again would also erase integration reports.
       - name: Publish immutable Maven release
         env:
           REPOSILITE_PUBLISH_USERNAME: arc-publisher
           REPOSILITE_PUBLISH_PASSWORD: ${{ secrets.REPOSILITE_PUBLISH_PASSWORD }}
-        run: ./scripts/publish-release.sh "${{ steps.release.outputs.version }}"
+        run: ./scripts/publish-release.sh "${{ steps.release.outputs.version }}" --skip-tests

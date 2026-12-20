@@ -66,6 +66,12 @@ subprojects {
         }
     }
 
+    // Empty package directories left by a previous checkout are not tracked by Git.
+    // They must not change immutable source archives or their Gradle metadata.
+    tasks.named<Jar>("sourcesJar") {
+        includeEmptyDirs = false
+    }
+
     tasks.withType<Jar>().configureEach {
         from(rootProject.file("LICENSE")) {
             into("META-INF")

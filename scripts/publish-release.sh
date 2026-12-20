@@ -73,7 +73,7 @@ if $SKIP_TESTS; then
     -PpublicationGroup="$PUBLICATION_GROUP" \
     --no-daemon
 else
-  ./gradlew clean testAll stageRelease \
+  ./gradlew --init-script .github/actions/paper-tests/paper263.init.gradle clean testAll stageRelease \
     -PreleaseVersion="$VERSION" \
     -PpublicationGroup="$PUBLICATION_GROUP" \
     --no-daemon

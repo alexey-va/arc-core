@@ -105,6 +105,11 @@ validates the publisher through Reposilite's read-only auth endpoint before any
 write. It then publicly reads every uploaded POM, Gradle module, binary JAR,
 and sources JAR back by SHA-256.
 
+The release workflow runs `testAll` and `integrationTestAll` on the release
+coordinates with the Paper 26.3 test classpath. Only after both pass does it
+stage and publish with `--skip-tests`, keeping the reports from that run.
+The standalone script runs `testAll` with the same Paper settings by default.
+
 When the full test suite is intentionally deferred, pass `--skip-tests`; Gradle
 then runs only `stageRelease`, while staging, metadata/license, bytecode,
 credential, immutable-conflict, and public readback guards remain active. Combine
