@@ -24,7 +24,10 @@ For a server-only check, stage the test plugin and its providers under
 `build/paper-test/plugins`. Run `python3 "$PAPER_PROBE_RUN" --marker '[Plugin] CHECK_OK'`.
 The test plugin must guard on `arc.paperProbe`, log that exact message once
 at INFO after its assertions, then stop Paper. The probe preserves
-`build/paper-test/console.log`.
+`build/paper-test/console.log`. For persistence checks, import `probe` from the
+action directory and call `probe.run(marker, after_stop=check)`. The callback
+receives the temporary server path and the verified Paper log after shutdown,
+before the test world is removed.
 
 The inventory replay exercises the installed Mineflayer handler. When updating
 its pin, run the replay without the slot guard first. Remove the guard once

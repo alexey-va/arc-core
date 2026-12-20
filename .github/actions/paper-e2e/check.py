@@ -33,6 +33,9 @@ def check(paper, runner, *, profile=False, crash=False, restarts=()):
             raise ValueError(f"{restart.name}: {error}") from error
     # Plugwright 2.0.4 also prints 'All tests passed!' when a filter selects nothing.
     plain = re.sub(r"\x1b\[[0-9;]*m", "", runner)
+    # Paper's prompt has no newline and can precede a test, a skip or a warning.
+    # Leave prefixed server and player messages intact.
+    plain = re.sub(r"(?m)^(?:\[MC\] > )+", "", plain)
     if re.search(r"(?m)^\s*Test: .* - SKIPPED \(filter:", plain) or (
         not profile and re.search(r"(?m)^Filtering test files with patterns:", plain)
     ):

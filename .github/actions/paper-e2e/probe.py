@@ -20,7 +20,7 @@ def verify(log, marker, console=""):
         raise ValueError(f"Paper probe reported an error: {error.group()}")
 
 
-def run(marker):
+def run(marker, after_stop=None):
     build = Path("build").resolve()
     root = build / "paper-test"
     console = root / "console.log"
@@ -44,7 +44,10 @@ allow-nether=false
                                 "-Darc.paperProbe=true", "-jar", str(build / "paper-e2e/paper.jar"), "--nogui", "--nojline"],
                                cwd=server, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                timeout=240, check=True)
-            verify((server / "logs/latest.log").read_text(), marker, console.read_text(errors="replace"))
+            paper = (server / "logs/latest.log").read_text()
+            verify(paper, marker, console.read_text(errors="replace"))
+            if after_stop is not None:
+                after_stop(server, paper)
         except Exception:
             print("\n".join(console.read_text(errors="replace").splitlines()[-100:]))
             raise

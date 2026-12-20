@@ -45,6 +45,17 @@ class PaperRunTest(unittest.TestCase):
                 check(PAPER, partial + SUMMARY, profile=True)
         check(PAPER, gallery + drawers + '  Test: collect a drawer\n' + SUMMARY, profile=True)
 
+    def test_paper_console_prompt_can_share_a_line_with_runner_output(self):
+        profile = ('Filtering test files with patterns: ["market","measurement-period"]\n'
+                   'Running tests from: market.spec.js\n  Test: market closed\n'
+                   'Running tests from: measurement-period.spec.js\n')
+        check(PAPER, profile + "[MC] >   Test: measurement rollover\n" + SUMMARY, profile=True)
+        for text in ("[MC] [Server thread/INFO]:   Test: measurement rollover",
+                     "[MC] >   Test: skipped - SKIPPED (filter: other)\n  Test: measurement rollover",
+                     "  Test: measurement rollover\n[MC] > [WARNING] Server exited with code: 1"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                check(PAPER, profile + text + "\n" + SUMMARY, profile=True)
+
     def test_only_explicit_profiles_allow_file_selection_and_crash_shutdown(self):
         filtered = ('Filtering test files with patterns: ["parkour"]\n'
                     'Running tests from: /src/test/e2e/parkour.spec.js\n  Test: first\n  Test: second\n' + SUMMARY)
