@@ -13,6 +13,8 @@ import kotlin.time.Duration
 
 /**
  * Creates and initializes a [CachedRepository] backed by Redis.
+ * [localSyncOrigin] must match the publisher's unique Redis server identity.
+ * Omit it to receive the publisher's own updates and deletes.
  */
 inline fun <reified T : Entity> redisRepo(
     redis: RedisOperations,
@@ -49,6 +51,7 @@ inline fun <reified T : Entity> redisRepo(
                     channel = updateChannel,
                     entityType = entityType,
                     gson = gson,
+                    localOrigin = localSyncOrigin,
                 )
 
             RedisSyncMode.INVALIDATION ->

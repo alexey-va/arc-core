@@ -18,24 +18,35 @@ import java.lang.reflect.Type
 
 /**
  * Redis pub/sub implementation of SyncService.
+ *
+ * Set [localOrigin] to this publisher's server identity to ignore delayed echoes
+ * that could replace a newer dirty entity. Other origins use the same wire format.
  */
 class RedisSyncService<T : Entity>(
     private val redis: RedisOperations,
     private val channel: String,
     private val entityType: Type,
-    private val gson: Gson = Gson(),
-    private val scopeFactory: () -> CoroutineScope = {
-        CoroutineScope(Dispatchers.Default + SupervisorJob())
-    },
+    private val gson: Gson,
+    private val localOrigin: String?,
+    private val scopeFactory: () -> CoroutineScope = ::syncScope,
 ) : SyncService<T> {
+    // Already compiled inline redisRepo callers use this constructor and its defaults.
+    constructor(
+        redis: RedisOperations,
+        channel: String,
+        entityType: Type,
+        gson: Gson = Gson(),
+        scopeFactory: () -> CoroutineScope = ::syncScope,
+    ) : this(redis, channel, entityType, gson, null, scopeFactory)
+
     private val log = LoggerFactory.getLogger(RedisSyncService::class.java)
     private var scope = scopeFactory()
 
     private var updateHandler: (suspend (T) -> Unit)? = null
     private var deleteHandler: (suspend (String) -> Unit)? = null
 
-    private val listener = ChannelListener { ch, message, _ ->
-        if (ch == channel) {
+    private val listener = ChannelListener { ch, message, origin ->
+        if (ch == channel && !origin.equals(localOrigin, ignoreCase = true)) {
             processMessage(message)
         }
     }
@@ -116,3 +127,5 @@ class RedisSyncService<T : Entity>(
         UPDATE, DELETE
     }
 }
+
+private fun syncScope(): CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
