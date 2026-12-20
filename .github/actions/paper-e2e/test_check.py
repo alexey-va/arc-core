@@ -57,3 +57,18 @@ class PaperRunTest(unittest.TestCase):
                 check(PAPER, log)
         with self.assertRaises(ValueError):
             check(PAPER, "[WARNING] Server exited with code: 1\n" + filtered, profile=True, crash=True)
+
+
+class PaperProbeTest(unittest.TestCase):
+    def test_requires_a_single_completed_run_and_clean_shutdown(self):
+        from probe import verify
+        marker = "[ArcTest] PROBE_OK"
+        success = f"\n[12:22:13] [Server thread/INFO]: {marker}"
+        verify(PAPER + success, marker)
+        for log in (PAPER, PAPER + success * 2, PAPER + success + "\n[Server thread/ERROR]: disable failed",
+                    PAPER + f"\n[Server thread/WARN]: Failed before reporting {marker}",
+                    PAPER + success + " not reached"):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                verify(log, marker)
+        with self.assertRaisesRegex(ValueError, "NoClassDefFoundError"):
+            verify(PAPER + success, marker, "java.lang.NoClassDefFoundError: example/Plugin")

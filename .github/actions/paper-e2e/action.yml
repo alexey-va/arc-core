@@ -7,6 +7,9 @@ inputs:
   redis-economy:
     description: Include the pinned RedisEconomy provider for tests with a disposable Redis service
     default: 'false'
+  paper-only:
+    description: Download only Paper for isolated server probes without ArcCore or PacketEvents
+    default: 'false'
   client-only:
     description: Provide the native Mineflayer installer for a project that prepares its own server
     default: 'false'
@@ -18,13 +21,16 @@ runs:
   steps:
     - if: inputs.check-log == ''
       shell: bash
-      run: echo "PAPER_E2E_INSTALL=$GITHUB_ACTION_PATH/install-minecraft-data.cjs" >> "$GITHUB_ENV"
+      run: |
+        echo "PAPER_E2E_INSTALL=$GITHUB_ACTION_PATH/install-minecraft-data.cjs" >> "$GITHUB_ENV"
+        echo "PAPER_E2E_RUN=$GITHUB_ACTION_PATH/run.sh" >> "$GITHUB_ENV"
+        echo "PAPER_PROBE_RUN=$GITHUB_ACTION_PATH/probe.py" >> "$GITHUB_ENV"
     - id: pins
       if: inputs.check-log == '' && inputs.client-only != 'true'
       shell: bash
       run: echo "revision=$(sha256sum "$GITHUB_ACTION_PATH/prepare.sh" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
     - id: hosts
-      if: steps.pins.outcome == 'success'
+      if: steps.pins.outcome == 'success' && inputs.paper-only != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         key: paper-hosts-${{ steps.pins.outputs.revision }}-${{ inputs.arc }}-${{ inputs.redis-economy }}
@@ -35,16 +41,16 @@ runs:
     - if: steps.pins.outcome == 'success'
       shell: bash
       env:
+        PAPER_E2E_PAPER_ONLY: ${{ inputs.paper-only }}
         PAPER_E2E_ARC: ${{ inputs.arc }}
         PAPER_E2E_REDIS_ECONOMY: ${{ inputs.redis-economy }}
       run: |
         # Verify every requested file against the pinned digest, including cache hits.
         bash "$GITHUB_ACTION_PATH/prepare.sh"
-        echo "PAPER_E2E_RUN=$GITHUB_ACTION_PATH/run.sh" >> "$GITHUB_ENV"
         if [[ "$PAPER_E2E_REDIS_ECONOMY" == true ]]; then
           echo "ORG_GRADLE_PROJECT_e2eRedisEconomyJar=$PWD/build/paper-e2e/rediseconomy-4.5.12.jar" >> "$GITHUB_ENV"
         fi
-    - if: steps.pins.outcome == 'success' && steps.hosts.outputs.cache-hit != 'true'
+    - if: steps.pins.outcome == 'success' && inputs.paper-only != 'true' && steps.hosts.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         key: ${{ steps.hosts.outputs.cache-primary-key }}

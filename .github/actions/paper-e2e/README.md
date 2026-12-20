@@ -1,0 +1,31 @@
+# Paper 26.3 test fixtures
+
+Use Java 25 and the same arc-core revision locally as in the consumer workflow.
+`prepare.sh` verifies pinned JARs in `build/paper-e2e`, including cache hits.
+Set `PAPER_E2E_ARC=false` for ArcCore and PacketEvents alone, or
+`PAPER_E2E_PAPER_ONLY=true` to stage only the server for a standalone probe.
+
+For Plugwright 2.0.4 set `testsDir` to `layout.buildDirectory.dir("paper-client/e2e")`.
+Keep the scenarios in `src/test/e2e`. Run from the consumer root with port
+25565 free and the fixture restricted to loopback.
+
+```bash
+fixture="$PWD/../arc-core/.github/actions/paper-e2e"
+bash "$fixture/prepare.sh"
+bash "$fixture/run.sh" build/plugwright --shared-client plugwrightTest
+```
+
+The runner stages the suite with the shared npm lock under the same Gradle
+module as the server. `--shared-client=e2e-host` selects the host suite.
+`--profile` requires all explicitly selected files to run. The ordinary
+gate rejects filters, empty runs, plugin linkage errors and failed scenarios.
+
+For a server-only check, stage the test plugin and its providers under
+`build/paper-test/plugins`. Run `python3 "$PAPER_PROBE_RUN" --marker '[Plugin] CHECK_OK'`.
+The test plugin must guard on `arc.paperProbe`, log that exact message once
+at INFO after its assertions, then stop Paper. The probe preserves
+`build/paper-test/console.log`.
+
+The inventory replay exercises the installed Mineflayer handler. When updating
+its pin, run the replay without the slot guard first. Remove the guard once
+body and saddle updates no longer overwrite the player's hotbar.

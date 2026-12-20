@@ -16,7 +16,23 @@ const root = path.dirname(local.resolve("minecraft-data/package.json"));
 const archive = path.join(root, ".cache", `minecraft-data-${revision}.tgz`);
 const data = path.join(root, "minecraft-data", "data");
 
+// Paper 26.3 sends vanilla body (41) and saddle (42) in a full inventory update.
+// Neither has a slot in the player menu. The pinned Mineflayer maps them onto hotbar 5 and 6.
+function fixEquipmentSlots() {
+  const file = local.resolve("mineflayer/lib/plugins/inventory.js");
+  const source = fs.readFileSync(file, "utf8");
+  const hook = "  bot._client.on('set_player_inventory', (packet) => {\n";
+  const guarded = hook + "    if (packet.slotId < 0 || packet.slotId > 40) return\n";
+  const plain = source.replace(guarded, hook);
+  if (!plain.includes(hook) || createHash("sha256").update(plain).digest("hex") !==
+      "80b248f11f11b11b939d1ef179a5941779e8ff19af47ca43a91ae69e643f14b7") {
+    throw new Error("Mineflayer inventory changed. Recheck body and saddle packet handling.");
+  }
+  if (source === plain) fs.writeFileSync(file, source.replace(hook, guarded));
+}
+
 async function install() {
+  fixEquipmentSlots();
   if (local("minecraft-data/package.json").version !== "3.120.0") {
     throw new Error("Stale Minecraft data. Run npm ci in the E2E directory before retrying.");
   }
