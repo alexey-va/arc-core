@@ -679,6 +679,55 @@ class PaperPacketDisplaysTest : FreeSpec({
         }
     }
 
+    "private mounted labels check the live carrier only for their intended viewers" {
+        failOnUnsupportedMockBukkitOperation {
+            MockBukkitTestRuntime.open().use { paper ->
+                val plugin = paper.loadPlugin<TestPaperPlugin>()
+                val world = paper.addSimpleWorld("private-mount")
+                val players = List(16) { paper.addPlayer("Guest$it") }
+                val carrier = RespawnAudiencePlayer(paper.server, "Merchant").apply {
+                    setLocation(Location(world, 1.0, 64.0, 1.0))
+                    observers = players.toSet()
+                }
+                var checks = 0
+                val audience = object : TestPacketDisplayAudience() {
+                    override fun checkThread() = Unit
+                    override fun capture() = players.map { viewer(it, world.uid) }
+                    override fun isCurrent(viewer: PacketDisplayViewer): Boolean {
+                        if (viewer.id == carrier.uniqueId) checks++
+                        return true
+                    }
+                }
+                val transport = RecordingTransport()
+                testPacketDisplays(plugin, transport, LifecycleTaskScope(TestTaskScheduler()), audience).use { displays ->
+                    val labels = players.map { player ->
+                        displays.spawnText(carrier.location, Component.text(player.name)).apply {
+                            isVisibleByDefault = false
+                            showTo(player.uniqueId)
+                            attachTo(carrier)
+                        }
+                    }
+                    displays.refreshFully()
+                    players.forEachIndexed { index, player ->
+                        val sent = transport.forPlayer(player).last()
+                        sent.frames.single().entityId shouldBe labels[index].entityId
+                        sent.passengers shouldBe mapOf(carrier.entityId to listOf(labels[index].entityId))
+                    }
+                    checks shouldBe players.size
+
+                    checks = 0
+                    labels.first().hideFrom(players.first().uniqueId)
+                    displays.refreshFully()
+                    val revoked = transport.forPlayer(players.first()).last()
+                    revoked.frames shouldBe emptyList()
+                    revoked.passengers shouldBe emptyMap()
+                    transport.forPlayer(players.last()).last().frames.single().entityId shouldBe labels.last().entityId
+                    checks shouldBe players.size - 1
+                }
+            }
+        }
+    }
+
     "mounted Citizens player carriers are tracked without becoming online viewers or reading chunk loaders" {
         failOnUnsupportedMockBukkitOperation {
             MockBukkitTestRuntime.open().use { paper ->

@@ -96,9 +96,12 @@ outputs (locations, item stacks, block data and transformations) are copied.
 The service runs one coalesced sweep at a time through the runtime's shared
 `BudgetedTaskQueue`. Audience/tracking entries, carrier visibility, uncached
 audience predicates and final connection checks keep individual native steps.
-Frame copies and unattached viewer/display checks use bounded chunks of at most
-16 memory-only operations per step; a group's already-captured result is also
-memory-only. Location world IDs and item/block protocol contents are captured
+Frame copies, unattached viewer/display checks and cached group results use
+batches of up to 16 memory-only operations. For player and mob attachments,
+explicit audience, world and range exclusions share those batches. Rejected
+labels never query the carrier's visibility. Eligible labels still check the
+live carrier and recheck display visibility after a possible yield.
+Location world IDs and item/block protocol contents are captured
 when handles are created or changed. The queue checks its aggregate time budget
 between chunks. Passing the runtime queue shares its count/time allowance;
 legacy constructors create one owner queue. Timer pulses do not accumulate sweeps

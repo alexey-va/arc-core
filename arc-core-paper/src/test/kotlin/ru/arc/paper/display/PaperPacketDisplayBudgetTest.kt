@@ -156,6 +156,46 @@ class PaperPacketDisplayBudgetTest : FreeSpec({
         }
     }
 
+    "hidden mounts share a memory batch without carrying a chunk hit across a native yield" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.loadPlugin<TestPaperPlugin>()
+            val world = paper.addSimpleWorld("private-mount-budget")
+            val player = paper.addPlayer("Viewer")
+            val scheduler = TestTaskScheduler()
+            val work = BudgetedTaskQueue(LifecycleTaskScope(scheduler), 1, Long.MAX_VALUE)
+            val cleanup = QueueCleanup()
+            val transport = BudgetTransport()
+            val sent = mutableSetOf(0L)
+            val snapshot = fixedAudience(player, world.uid).capture().single().copy(sentChunks = sent)
+            val audience = object : TestPacketDisplayAudience() {
+                override fun checkThread() = Unit
+                override fun capture() = listOf(snapshot)
+            }
+            val displays = PaperPacketDisplays(plugin, transport, LifecycleTaskScope(TestTaskScheduler()),
+                audience, work, false, cleanup)
+            val anchor = Location(world, 0.0, 64.0, 0.0)
+            val first = displays.spawnText(anchor, Component.empty()).apply { attachTo(player) }
+            repeat(15) {
+                displays.spawnText(anchor, Component.empty()).apply {
+                    isVisibleByDefault = false
+                    attachTo(player)
+                }
+            }
+            displays.spawnText(anchor, Component.empty())
+            val sweep = displays.refresh()
+            scheduler.tick(4) // Audience, two frame batches and the first visible mount.
+            sweep.isDone shouldBe false
+            sent.clear()
+            scheduler.tick(4) // One batch of 15 private exclusions and one chunk miss, then admission.
+            sweep.isDone shouldBe true
+            sweep.join()
+            transport.frames.single().map { it.entityId } shouldBe listOf(first.entityId)
+            val closing = displays.closeAsync()
+            cleanup.drain(closing)
+            work.close()
+        }
+    }
+
     "the last handle retires viewers within budget and an idle owner stops audience and event-loop work" {
         MockBukkitTestRuntime.open().use { paper ->
             val plugin = paper.loadPlugin<TestPaperPlugin>()

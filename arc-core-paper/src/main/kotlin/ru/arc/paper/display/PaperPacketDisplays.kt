@@ -340,12 +340,17 @@ class PaperPacketDisplays internal constructor(
                 val entityTargetId = display.attachmentEntityTargetId
                 val packetCarrier = display.attachmentNpc
                 val packetLease = packetCarrier?.lease(viewer.id)
-                var nativeCheck = targetId != null || entityTargetId != null
+                // One carrier can have a private label per viewer. Batch exclusions in memory
+                // and keep the final visibility check for eligible labels across a possible yield.
+                val mounted = targetId != null || entityTargetId != null
+                val excluded = mounted && !display.visibleTo(viewer, frame)
+                var nativeCheck = mounted && !excluded
                 // Carrier visibility and uncached scene predicates retain individual native steps.
                 if (nativeCheck && visibilityBatchSize != 0) { visibilityBatchSize = 0; yield(Unit) }
                 val carrier = targetId?.let(current.audienceById::get)
                 val nativeCarrier = entityTargetId?.let(current.nativeCarriers::get)
-                val carrierVisible = if (entityTargetId != null) nativeCarrier != null &&
+                val carrierVisible = if (excluded) false
+                else if (entityTargetId != null) nativeCarrier != null &&
                     BukkitPacketDisplayAudience.isCurrent(nativeCarrier) &&
                     (entityTargetId == viewer.id || (viewer.id in nativeCarrier.trackedBy && viewer.player.canSee(nativeCarrier.entity)))
                 else if (packetCarrier != null) packetLease != null else targetId == null || targetId == viewer.id ||
