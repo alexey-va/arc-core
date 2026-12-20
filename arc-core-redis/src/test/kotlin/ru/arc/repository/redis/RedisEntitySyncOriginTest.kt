@@ -36,6 +36,7 @@ class RedisEntitySyncOriginTest : FunSpec({
             redis.simulateExternalMessage("change", oldUpdate, "SPAWN")
             repo.saveDirty().getOrThrow()
             storage.load(removing.id()).getOrThrow() shouldBe removing
+            redis.simulateExternalMessage("change", oldUpdate, "spawn")
             repo.getNow(removing.id()) shouldBe removing
 
             sync.broadcastDelete(removing.id()).getOrThrow()
@@ -48,6 +49,7 @@ class RedisEntitySyncOriginTest : FunSpec({
         } finally {
             repo.shutdown()
         }
+        redis.listenerCount("change") shouldBe 0
     }
 
     test("existing entity subscribers without a local origin still receive their own messages") {
@@ -66,6 +68,7 @@ class RedisEntitySyncOriginTest : FunSpec({
         } finally {
             sync.stop()
         }
+        redis.listenerCount("change") shouldBe 0
     }
 }) {
     private data class Journal(val stage: String) : Entity {

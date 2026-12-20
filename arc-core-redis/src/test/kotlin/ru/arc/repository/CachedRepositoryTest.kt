@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
+import java.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -317,6 +318,39 @@ class CachedRepositoryTest {
                 firstSave.join()
 
                 assertEquals(1, repo.getStats().dirtyCount)
+            }
+
+        @Test
+        fun `a newer record arriving between snapshot and acknowledgement reaches storage`() =
+            runTest {
+                var producer: Thread? = null
+                val delegate = ConcurrentDirtyTrackingCache<TestEntity>()
+                val cache = object : DirtyTrackingCache<TestEntity> by delegate {
+                    override fun getDirtyEntities(): List<TestEntity> {
+                        val snapshot = delegate.getDirtyEntities()
+                        if (producer == null) {
+                            val writer = Thread.ofPlatform().daemon().start {
+                                repo.markDirty(TestEntity("order", "removal_started"))
+                            }
+                            producer = writer
+                            // Force the write attempt in this gap. It may complete or
+                            // block on the snapshot lock. Never await it while blocked.
+                            val deadline = System.nanoTime() + 5_000_000_000L
+                            while (writer.isAlive && writer.state != Thread.State.BLOCKED) {
+                                check(System.nanoTime() < deadline)
+                                writer.join(Duration.ofMillis(1))
+                            }
+                        }
+                        return snapshot
+                    }
+                }
+                repo.shutdown()
+                repo = CachedRepository(config, storage, cache = cache)
+                repo.markDirty(TestEntity("order", "prepared"))
+                repo.saveDirty().getOrThrow()
+                assertTrue(requireNotNull(producer).join(Duration.ofSeconds(5)))
+                repo.saveDirty().getOrThrow()
+                assertEquals("removal_started", storage.load("order").getOrThrow()?.value)
             }
 
         @Test

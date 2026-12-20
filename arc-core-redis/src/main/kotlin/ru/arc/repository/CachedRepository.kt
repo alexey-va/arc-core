@@ -322,15 +322,17 @@ class CachedRepository<T : Entity>(
      * Manually save all dirty entities.
      */
     suspend fun saveDirty(): RepoResult<Unit> = mutex.withLock {
-        val dirty = cache.getDirtyEntities()
+        // markDirty is synchronous and does not take the coroutine mutex. Claim
+        // the snapshot and its dirty flags together so a newer write is never
+        // acknowledged by an older snapshot. Never hold this lock during I/O.
+        val dirty = synchronized(cacheLifecycleLock) {
+            cache.getDirtyEntities().also { snapshot ->
+                snapshot.forEach { cache.markClean(it.id()) }
+            }
+        }
         if (dirty.isEmpty()) return RepoResult.success(Unit)
 
         log.debug("Saving ${dirty.size} dirty entities for ${config.id}")
-        // Clear the snapshot before the asynchronous write. If code mutates an
-        // entity while the write is in flight, markDirty() will add it back and
-        // the newer state will be persisted by the next pass.
-        dirty.forEach { cache.markClean(it.id()) }
-
         val result = withRetry {
             storage.saveMany(dirty)
         }
