@@ -112,7 +112,10 @@ To reproduce a consumer run from an adjacent checkout of the pinned revision:
 
 For Plugwright 2.0.4, use the pinned `paper-e2e` action followed by
 `bash "$PAPER_E2E_RUN" build/plugwright plugwrightTest`. It verifies each JAR
-before launch. Mineflayer connects with protocol 26.1 through ViaBackwards.
+before launch. The locked Mineflayer clients use native Minecraft 26.3
+(protocol 777) without ViaVersion. Their npm postinstall invokes the shared
+`install-minecraft-data.cjs` via `PAPER_E2E_INSTALL`. For a custom server,
+use `client-only: 'true'` before Gradle and the log check afterwards.
 The runner checks the actual Paper build, client test counts, linkage and
 shutdown. Select `arc: 'false'` when the test only needs ArcCore. Projects
 that start their own server can pass `check-log: build/plugwright/logs/latest.log`

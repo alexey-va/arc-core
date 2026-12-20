@@ -44,7 +44,7 @@ jobs:
           bash -n .github/actions/paper-e2e/prepare.sh
           bash -n .github/actions/paper-e2e/run.sh
           python3 -B -m unittest discover -s .github/actions/paper-e2e -p 'test_*.py'
-          node --test .github/actions/paper-e2e/client.test.mjs
+          node --check .github/actions/paper-e2e/install-minecraft-data.cjs
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin

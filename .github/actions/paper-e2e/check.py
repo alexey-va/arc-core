@@ -1,4 +1,5 @@
 """Reject the wrong server, broken plugin linkage or a green zero-test Plugwright run."""
+import json
 import os
 import re
 import sys
@@ -9,6 +10,8 @@ def check(paper, runner, *, profile=False, crash=False):
     versions = re.findall(r"Starting minecraft server version (\S+)", paper)
     if versions != ["26.3"] or "Implementing API version 26.3.build.277-stable" not in paper:
         raise ValueError(f"Expected Paper 26.3 build 277, observed {versions}")
+    if re.search(r"\[(?:ViaVersion|ViaBackwards)\] (?:Loading|Enabling)", paper):
+        raise ValueError("Expected a native 26.3 connection, found a protocol translator")
     failure = re.search(
         r"(?:Linkage|NoClassDefFound|NoSuchMethod|NoSuchField|AbstractMethod|IncompatibleClassChange|"
         r"UnsupportedClassVersion|ExceptionInInitializer|Verify)Error\b|"
@@ -23,6 +26,17 @@ def check(paper, runner, *, profile=False, crash=False):
         not profile and re.search(r"(?m)^Filtering test files with patterns:", plain)
     ):
         raise ValueError("Unexpected Plugwright filter")
+    if profile:
+        # Plugwright uses OR between patterns and succeeds even if one entire spec disappears.
+        filters = re.findall(r"(?m)^Filtering test files with patterns: (.+)$", plain)
+        if len(filters) != 1:
+            raise ValueError(f"Expected one explicit Plugwright profile, got {len(filters)}")
+        selected = set(json.loads(filters[0]))
+        sections = re.split(r"(?m)^Running tests from: (.+?)[.]spec[.]js$", plain)
+        ran = {Path(file).name for file, output in zip(sections[1::2], sections[2::2])
+               if re.search(r"(?m)^  Test: ", output)}
+        if not selected or selected != ran:
+            raise ValueError(f"Plugwright selected {sorted(selected)}, executed {sorted(ran)}")
     # ARC's crash profile deliberately halts the initial JVM. Plugwright 2.0.4
     # attaches its exit listener after that JVM died, so its stop timer expires.
     for warning in re.findall(r"(?m)^\[WARNING\] (Server exited with code: .*|Server did not stop gracefully.*)$", plain):

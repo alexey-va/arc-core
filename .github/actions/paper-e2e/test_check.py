@@ -15,6 +15,7 @@ class PaperRunTest(unittest.TestCase):
     def test_unrelated_server_and_missing_runtime_method_fail_even_with_passing_bots(self):
         for log in (PAPER.replace("26.3", "26.1.2"), PAPER.replace("277", "278"),
                     PAPER + "\nCaused by: java.lang.NoSuchMethodError: missing",
+                    PAPER + "\n[ViaVersion] Enabling ViaVersion v5.13.2",
                     PAPER + "\nFailed to register events for Example"):
             with self.subTest(log=log), self.assertRaises(ValueError):
                 check(log, SUMMARY)
@@ -25,14 +26,24 @@ class PaperRunTest(unittest.TestCase):
             with self.subTest(output=output), self.assertRaises(ValueError):
                 check(PAPER, output)
 
+    def test_every_requested_spec_must_actually_run(self):
+        gallery = ('Filtering test files with patterns: ["gallery","drawers"]\n'
+                   'Running tests from: /test/gallery.spec.js\n  Test: open gallery\n')
+        drawers = 'Running tests from: /test/drawers.spec.js\n'
+        for partial in (gallery, gallery + drawers, ''):
+            with self.assertRaises(ValueError):
+                check(PAPER, partial + SUMMARY, profile=True)
+        check(PAPER, gallery + drawers + '  Test: collect a drawer\n' + SUMMARY, profile=True)
+
     def test_only_explicit_profiles_allow_file_selection_and_crash_shutdown(self):
-        filtered = 'Filtering test files with patterns: ["parkour"]\n' + SUMMARY
+        filtered = ('Filtering test files with patterns: ["parkour"]\n'
+                    'Running tests from: /src/test/e2e/parkour.spec.js\n  Test: first\n  Test: second\n' + SUMMARY)
         check(PAPER, filtered, profile=True)
         forced = "[WARNING] Server did not stop gracefully, forcing shutdown...\n" + SUMMARY
-        check(PAPER, forced, profile=True, crash=True)
+        check(PAPER, forced.replace(SUMMARY, filtered), profile=True, crash=True)
         for log in (filtered, "Test: player - SKIPPED (filter: a)\n" + SUMMARY,
                     forced, "[WARNING] Server exited with code: 1\n" + SUMMARY):
             with self.subTest(log=log), self.assertRaises(ValueError):
                 check(PAPER, log)
         with self.assertRaises(ValueError):
-            check(PAPER, "[WARNING] Server exited with code: 1\n" + SUMMARY, profile=True, crash=True)
+            check(PAPER, "[WARNING] Server exited with code: 1\n" + filtered, profile=True, crash=True)

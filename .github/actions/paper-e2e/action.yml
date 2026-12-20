@@ -4,6 +4,9 @@ inputs:
   arc:
     description: Include the ARC gameplay host in addition to ArcCore
     default: 'true'
+  client-only:
+    description: Provide the native Mineflayer installer for a project that prepares its own server
+    default: 'false'
   check-log:
     description: For a project with its own server fixture, check this Paper log instead of preparing a server
     default: ''
@@ -11,6 +14,9 @@ runs:
   using: composite
   steps:
     - if: inputs.check-log == ''
+      shell: bash
+      run: echo "PAPER_E2E_INSTALL=$GITHUB_ACTION_PATH/install-minecraft-data.cjs" >> "$GITHUB_ENV"
+    - if: inputs.check-log == '' && inputs.client-only != 'true'
       shell: bash
       env:
         PAPER_E2E_ARC: ${{ inputs.arc }}
