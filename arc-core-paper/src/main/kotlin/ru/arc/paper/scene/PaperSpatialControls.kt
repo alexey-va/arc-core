@@ -320,7 +320,7 @@ class PaperSpatialControls<C : Any, A : Any> internal constructor(
         closed = true
         displays.remove(participant)
         HandlerList.unregisterAll(this)
-        val detached = scenes.values.iterator()
+        val detached = scenes.values
         scenes = java.util.concurrent.ConcurrentHashMap()
         inputs = mutableMapOf()
         return sequence {
@@ -334,6 +334,8 @@ class PaperSpatialControls<C : Any, A : Any> internal constructor(
     override fun close() {
         displays.checkThread()
         if (closed) return
-        displays.retireNative("spatial-controls", detachNative())
+        val empty = scenes.isEmpty()
+        val steps = detachNative()
+        if (!empty) displays.retireNative("spatial-controls", steps)
     }
 }

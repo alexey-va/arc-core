@@ -14,6 +14,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import io.mockk.verify
 import net.kyori.adventure.text.Component
 import org.bukkit.Chunk
@@ -41,6 +42,8 @@ import ru.arc.core.TestTaskScheduler
 import ru.arc.paper.display.*
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.util.UUID
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
 import java.util.function.Consumer
 import java.util.logging.Handler
 import java.util.logging.LogRecord
@@ -200,6 +203,51 @@ class SpatialScenesTest : FreeSpec({
             repeat(5) { f.capture() }; attempts shouldBe 3
             f.transport.connections[f.player.uniqueId]!!.frames.size shouldBe 3
             scene.close()
+        } }
+    }
+
+    "closing unused or cleared controls detaches once without submitting empty native cleanup" {
+        MockBukkitTestRuntime.open().use { paper -> SceneFixture(paper).use { f ->
+            val owner = mockk<PaperPacketDisplays>(relaxed = true)
+            for (applyThenClear in listOf(false, true)) {
+                val controls = PaperSpatialControls<String, String>(f.plugin, owner, mockk())
+                fun registered() = PlayerQuitEvent.getHandlerList().registeredListeners.any { it.listener === controls }
+                registered() shouldBe true
+                if (applyThenClear) {
+                    controls.apply(f.key, f.controlFrame())
+                    controls.clear(f.key)
+                }
+                controls.close()
+                controls.close()
+                registered() shouldBe false
+                shouldThrow<IllegalStateException> { controls.apply(f.key, f.controlFrame()) }
+            }
+            verify(exactly = 0) { owner.retireNative(any(), any()) }
+            verify(exactly = 0) { owner.close() }
+        } }
+    }
+
+    "closing active controls submits once and never advances the native cursor on queue rejection" {
+        MockBukkitTestRuntime.open().use { paper -> SceneFixture(paper).use { f ->
+            val owner = mockk<PaperPacketDisplays>(relaxed = true)
+            val participant = slot<PacketDisplayCaptureParticipant>()
+            every { owner.participate(capture(participant)) } returns Unit
+            every { owner.retireNative("spatial-controls", any()) } returns
+                CompletableFuture.failedFuture<Void>(CancellationException("host stopped"))
+            val controls = PaperSpatialControls<String, String>(f.plugin, owner, mockk())
+            controls.apply(f.key, f.controlFrame())
+            participant.captured.captureSteps(emptyList()).forEach { }
+            val target = f.interactions.single()
+            controls.ownsNative(f.key, target) shouldBe true
+
+            controls.close()
+            controls.close()
+            controls.contains(f.key) shouldBe false
+            controls.ownsNative(f.key, target) shouldBe false
+            verify(exactly = 1) { owner.remove(participant.captured) }
+            verify(exactly = 1) { owner.retireNative("spatial-controls", any()) }
+            verify(exactly = 0) { target.remove() }
+            verify(exactly = 0) { owner.close() }
         } }
     }
 
