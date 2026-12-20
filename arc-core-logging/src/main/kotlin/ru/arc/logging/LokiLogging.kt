@@ -10,10 +10,15 @@ import org.apache.logging.log4j.core.layout.PatternLayout
 import pl.tkowalcz.tjahzi.log4j2.LokiAppender
 import pl.tkowalcz.tjahzi.log4j2.labels.Label
 import pl.tkowalcz.tjahzi.log4j2.labels.StructuredMetadata
+import pl.tkowalcz.tjahzi.stats.StandardMonitoringModule
 import ru.arc.config.Config
 import ru.arc.config.ConfigManager
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
+import java.time.Duration
+import java.util.IdentityHashMap
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 
 /**
  * Installs Tjahzi Loki appender from `logging.yml` (shared by ARC Paper and ProxyARC).
@@ -43,8 +48,8 @@ object LokiLogging {
     @Volatile
     private var installState: InstallState? = null
 
-    private val reconfigurationListeners = java.util.IdentityHashMap<Configuration, ConfigurationListener>()
-    private val ownedAppenders = java.util.IdentityHashMap<Configuration, MutableSet<org.apache.logging.log4j.core.Appender>>()
+    private val reconfigurationListeners = IdentityHashMap<Configuration, ConfigurationListener>()
+    private val ownedAppenders = IdentityHashMap<Configuration, IdentityHashMap<LokiAppender, LokiTransport>>()
     private var generation = 0L
 
     @JvmStatic
@@ -93,7 +98,10 @@ object LokiLogging {
         return install(state.config, state.target, state.loggerPrefix, state.appenderName)
     }
 
-    /** Detaches only this generation's hooks and appenders from the server's Log4j context. */
+    /**
+     * Detach only this generation. Complete the transport shutdown before the host closes the JAR.
+     * All configurations share one deadline, including an unresponsive Log4j appender.
+     */
     @JvmStatic
     @Synchronized
     fun close() {
@@ -107,16 +115,19 @@ object LokiLogging {
         }
         reconfigurationListeners.forEach { (configuration, listener) -> attempt { configuration.removeListener(listener) } }
         reconfigurationListeners.clear()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        val stops = mutableListOf<FutureTask<Unit>>()
         ownedAppenders.forEach { (configuration, appenders) ->
-            appenders.forEach { appender ->
+            appenders.forEach { (appender, transport) ->
                 (configuration.loggers.values + configuration.rootLogger).forEach { logger ->
                     attempt { if (logger.appenders[appender.name] === appender) logger.removeAppender(appender.name) }
                 }
                 attempt { configuration.appenders.remove(appender.name, appender) }
-                attempt { appender.stop() }
+                attempt { stops += transport.stop(appender, deadline) }
             }
         }
         ownedAppenders.clear()
+        for (stop in stops) attempt { stop.awaitLokiStop(deadline) }
         failure?.let { throw IllegalStateException("Could not detach every Loki logging resource", it) }
     }
 
@@ -211,9 +222,9 @@ object LokiLogging {
                             setFilter(filter)
                         }.build()
                         .also {
-                            ownedAppenders.getOrPut(configuration) {
-                                java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
-                            }.add(it)
+                            val transport = LokiTransport()
+                            ownedAppenders.getOrPut(configuration) { IdentityHashMap() }[it] = transport
+                            it.setMonitoringModule(transport)
                             it.start()
                             configuration.addAppender(it)
                         }
@@ -272,4 +283,50 @@ object LokiLogging {
                 }
             }.map { (key, value) -> Label.createLabel(key, value, null) }
             .toTypedArray()
+}
+
+/**
+ * Tjahzi 0.9.43 sends requests on one event loop per appender. When the HTTP response
+ * consumes its stop budget, stop() can still return before that loop has terminated.
+ * Keep the standard counters and record the actual sender, even for the final batch.
+ */
+internal class LokiTransport : StandardMonitoringModule() {
+    @Volatile private var sender: Thread? = null
+
+    override fun incrementSentHttpRequests(bytes: Int) {
+        sender = Thread.currentThread()
+        super.incrementSentHttpRequests(bytes)
+    }
+
+    override fun incrementHttpConnectAttempts() {
+        sender = Thread.currentThread()
+        super.incrementHttpConnectAttempts()
+    }
+
+    fun stop(appender: LokiAppender, deadline: Long): FutureTask<Unit> {
+        val stop = FutureTask<Unit> {
+            appender.stop()
+            val worker = sender
+            if (worker != null && worker.isAlive) {
+                check(worker.join(Duration.ofNanos(deadline - System.nanoTime()))) {
+                    "Loki transport did not stop before plugin unload"
+                }
+            }
+        }
+        // Tjahzi can retry its own join indefinitely. The host enforces the deadline independently.
+        Thread.ofVirtual().name("arc-loki-stop").start(stop)
+        return stop
+    }
+}
+
+/** Do not give each appender a fresh timeout. Keep interruption visible to the host. */
+internal fun FutureTask<Unit>.awaitLokiStop(deadline: Long) {
+    try {
+        get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
+    } catch (interrupted: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw interrupted
+    } finally {
+        if (!isDone) cancel(true)
+    }
 }
