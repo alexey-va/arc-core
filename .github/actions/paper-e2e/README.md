@@ -30,6 +30,9 @@ at INFO after its assertions, then stop Paper. The probe preserves
 action directory and call `probe.run(marker, after_stop=check)`. The callback
 receives the temporary server path and the verified Paper log after shutdown,
 before the test world is removed.
+The pinned PacketEvents plugin always contacts GitHub on startup. A 403
+from its own release lookup is reported separately. Other probe exceptions,
+server errors and missing or duplicate success markers still fail the run.
 
 The inventory replay exercises the installed Mineflayer handler. When updating
 its pin, run the replay without the slot guard first. Remove the guard once

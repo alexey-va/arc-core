@@ -98,3 +98,26 @@ class PaperProbeTest(unittest.TestCase):
                 verify(log, marker)
         with self.assertRaisesRegex(ValueError, "NoClassDefFoundError"):
             verify(PAPER + success, marker, "java.lang.NoClassDefFoundError: example/Plugin")
+
+    def test_only_the_packetevents_release_lookup_403_is_a_warning(self):
+        from probe import verify
+        marker = "[ArcTest] PROBE_OK"
+        healthy = PAPER + f"\n[Server thread/INFO]: {marker}\n"
+        warning = """[packetevents-update-check-thread/WARN]:
+java.lang.IllegalStateException: Failed to parse packetevents version!
+    at PacketEvents.jar//com.github.retrooper.packetevents.util.updatechecker.UpdateChecker.checkLatestReleasedVersion(UpdateChecker.java:59) ~[?:?]
+    at java.base/java.lang.Thread.run(Thread.java:1474) ~[?:?]
+Caused by: java.io.IOException: Server returned HTTP response code: 403 for URL: https://api.github.com/repos/retrooper/packetevents/releases/latest
+"""
+        verify(healthy + warning, marker, warning)
+        for log in (warning.replace("403", "500"), warning.replace("releases/latest", "other"),
+                    warning.replace("checkLatestReleasedVersion", "onEnable"),
+                    warning.replace("Failed to parse packetevents version!", "Plugin failed"),
+                    warning + "java.lang.IllegalStateException: cart failed",
+                    warning + "java.lang.NullPointerException\n\tat test.Probe.stop(Probe.java:93)",
+                    warning + "java.lang.AssertionError",
+                    warning + "[Server thread/ERROR]: disable failed"):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                verify(healthy, marker, log)
+        with self.assertRaisesRegex(ValueError, "successful probe marker"):
+            verify(PAPER + "\n" + warning, marker)

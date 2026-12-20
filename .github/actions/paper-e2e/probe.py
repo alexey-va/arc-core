@@ -9,13 +9,32 @@ from pathlib import Path
 
 from check import check_server
 
+# PacketEvents 2.15.1 always checks GitHub on enable, even with a pinned JAR.
+# Only this optional HTTP failure is harmless. Keep the stack and every other
+# exception, including any error during plugin enable or server shutdown.
+_UPDATE_403 = re.compile(
+    r"(?m)^(\[.*[ /]WARN\]:[ \t]*\n)"
+    r"java\.lang\.IllegalStateException: Failed to parse packetevents version!\n"
+    r"([ \t]+at PacketEvents\.jar//com\.github\.retrooper\.packetevents\.util\.updatechecker\."
+    r"UpdateChecker\.checkLatestReleasedVersion\(.*\n(?:[ \t]+at .*\n)*)"
+    r"Caused by: java\.io\.IOException: Server returned HTTP response code: 403 for URL: "
+    r"https://api\.github\.com/repos/retrooper/packetevents/releases/latest$"
+)
+
 
 def verify(log, marker, console=""):
     check_server(log, console)
     messages = [line.partition("/INFO]: ")[2] for line in log.splitlines()]
     if not marker.strip() or messages.count(marker) != 1:
         raise ValueError(f"Expected one successful probe marker: {marker!r}")
-    error = re.search(r"[/ ](?:ERROR|FATAL)\]|[\w.]+(?:Exception|Error):", log + "\n" + console)
+    server, server_warnings = _UPDATE_403.subn(r"\1\2", log)
+    runner, runner_warnings = _UPDATE_403.subn(r"\1\2", console)
+    if server_warnings or runner_warnings:
+        print("PacketEvents could not check for updates (GitHub HTTP 403). See the preserved console log.")
+    error = re.search(
+        r"[/ ](?:ERROR|FATAL)\]|[\w.]+(?:Exception|Error)(?::|[ \t]*$)",
+        server + "\n" + runner, re.MULTILINE,
+    )
     if error:
         raise ValueError(f"Paper probe reported an error: {error.group()}")
 
