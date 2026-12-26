@@ -960,24 +960,147 @@ class PacketDisplayTransportTest : FreeSpec({
         }
     }
 
-    "delayed mount admission keeps the initial display at its captured passenger origin" {
-        val backend = RecordingPacketBackend().apply { ordinaryTransactions = 1 }
-        val connection = PacketDisplayAttachment(Any(), Logger.getAnonymousLogger(), backend)
-        val initial = frame()
-        val mounted = initial.copy(y = 65.8, attachmentVehicleId = 77,
-            metadata = initial.metadata.copy(transform = DisplayTransform(translation = DisplayVector(0f, .35f, 0f))))
-        connection.submit(listOf(mounted), desiredPassengers = mapOf(77 to listOf(mounted.entityId)))
+    "a deferred wearable appears only with its link, latest pose and the current native passengers" {
+        val backend = RecordingPacketBackend().apply { ordinaryTransactions = 0 }
+        val channel = Any()
+        val state = PacketDisplayPassengerState()
+        val connection = PacketDisplayAttachment(channel, Logger.getAnonymousLogger(), backend, state)
+        val initial = frame(content = itemContent(TestItem.DIAMOND)).copy(y = 65.8, attachmentVehicleId = 77)
+        fun submit(display: PacketDisplayFrame) = connection.submit(
+            listOf(display), desiredPassengers = mapOf(77 to listOf(display.entityId)),
+            nativePassengerSnapshots = mapOf(77 to listOf(11)), liveVehicleIds = setOf(77),
+        )
+        submit(initial)
         backend.tasks.removeFirst().invoke()
-        backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().size shouldBe 1
-        backend.writes.filterIsInstance<WrapperPlayServerEntityMetadata>().size shouldBe 1
-        backend.writes.filterIsInstance<WrapperPlayServerSetPassengers>().size shouldBe 0
-        backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().single().position.y shouldBe 65.8
+        backend.writes shouldBe emptyList()
+        state.observeNative(77, intArrayOf(12, 13)).toList() shouldBe listOf(12, 13)
+        val latest = initial.copy(x = 8.5,
+            metadata = initial.metadata.copy(transform = DisplayTransform(translation = DisplayVector(0f, .35f, 0f))))
+        submit(latest)
+        backend.tasks.size shouldBe 1
+        backend.ordinaryTransactions = 1
+        backend.tasks.removeFirst().invoke()
+        backend.writes.map { it::class.java.simpleName } shouldBe listOf(
+            "WrapperPlayServerSpawnEntity", "WrapperPlayServerEntityMetadata", "WrapperPlayServerSetPassengers",
+        )
+        backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().single().position.let {
+            it.x shouldBe 8.5
+            it.y shouldBe 65.8
+        }
         (backend.writes.filterIsInstance<WrapperPlayServerEntityMetadata>().single().metadataValue(11)
             as com.github.retrooper.packetevents.util.Vector3f).y shouldBe .35f
+        backend.writes.filterIsInstance<WrapperPlayServerSetPassengers>().single().passengers.toList() shouldBe
+            listOf(12, 13, initial.entityId)
+        backend.tasks.size shouldBe 0
+        backend.ordinaryTransactions shouldBe 0
+        backend.clear()
+        submit(latest.copy(x = 10.0))
+        backend.tasks.removeFirst().invoke()
+        backend.writes shouldBe emptyList()
+        backend.tasks.size shouldBe 0
+        java.lang.ref.Reference.reachabilityFence(channel)
+    }
 
+    "one admission links a multi-part wearable once and never exposes the next carrier while deferred" {
+        val backend = RecordingPacketBackend().apply { ordinaryTransactions = 1 }
+        val channel = Any()
+        val connection = PacketDisplayAttachment(channel, Logger.getAnonymousLogger(), backend)
+        val first = frame(100).copy(attachmentVehicleId = 77)
+        val second = frame(101).copy(attachmentVehicleId = 77)
+        val waiting = frame(102).copy(attachmentVehicleId = 78)
+        connection.submit(listOf(first, waiting, second),
+            desiredPassengers = mapOf(77 to listOf(100, 101), 78 to listOf(102)))
+        backend.tasks.removeFirst().invoke()
+        backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().map { it.entityId } shouldBe listOf(100, 101)
+        backend.writes.filterIsInstance<WrapperPlayServerEntityMetadata>().map { it.entityId } shouldBe listOf(100, 101)
+        (backend.writes.last() as WrapperPlayServerSetPassengers).passengers.toList() shouldBe listOf(100, 101)
+        backend.writes.size shouldBe 5
+        backend.tasks.size shouldBe 1
+        backend.clear()
+        // The second carrier left during the delay. No stale spawn, mount or compensating removal.
+        connection.submit(listOf(first, second), desiredPassengers = mapOf(77 to listOf(100, 101)))
+        backend.tasks.removeFirst().invoke()
+        backend.writes shouldBe emptyList()
+        backend.tasks.size shouldBe 0
+        java.lang.ref.Reference.reachabilityFence(channel)
+    }
+
+    "a large attachment progresses in bounded sets and publishes only the parts already admitted" {
+        val channel = Any()
+        val backend = RecordingPacketBackend().apply { ordinaryTransactions = 1 }
+        val connection = PacketDisplayAttachment(channel, Logger.getAnonymousLogger(), backend)
+        val parts = (100..119).map { frame(it).copy(attachmentVehicleId = 77) }
+        connection.submit(parts, desiredPassengers = mapOf(77 to parts.map { it.entityId }))
+        backend.tasks.removeFirst().invoke()
+        val sent = backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().map { it.entityId }
+        sent shouldBe (100..115).toList()
+        backend.writes.filterIsInstance<WrapperPlayServerSetPassengers>().single().passengers.toList() shouldBe sent
+        backend.tasks.size shouldBe 1
+        backend.clear()
         backend.ordinaryTransactions = 1
+        backend.tasks.removeFirst().invoke()
+        backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().map { it.entityId } shouldBe (116..119).toList()
+        backend.writes.filterIsInstance<WrapperPlayServerSetPassengers>().single().passengers.toList() shouldBe (100..119).toList()
+        backend.tasks.size shouldBe 0
+        java.lang.ref.Reference.reachabilityFence(channel)
+    }
+
+    "a retracked carrier cannot leave a stranded display visible while its new link waits" {
+        val channel = Any()
+        val state = PacketDisplayPassengerState()
+        val backend = RecordingPacketBackend()
+        val connection = PacketDisplayAttachment(channel, Logger.getAnonymousLogger(), backend, state)
+        fun submit(x: Double) = connection.submit(
+            listOf(frame(100, x).copy(attachmentVehicleId = 77)), desiredPassengers = mapOf(77 to listOf(100)),
+            nativePassengerSnapshots = mapOf(77 to listOf(11)), liveVehicleIds = setOf(77),
+        )
+        submit(0.0)
         backend.runAll()
-        backend.writes.filterIsInstance<WrapperPlayServerSetPassengers>().single().passengers.toList() shouldBe listOf(mounted.entityId)
+        backend.clear()
+        state.forgetVehicles(intArrayOf(77))
+        backend.ordinaryTransactions = 0
+        submit(3.0)
+        backend.tasks.removeFirst().invoke()
+        (backend.writes.single() as WrapperPlayServerDestroyEntities).entityIds.toList() shouldBe listOf(100)
+        backend.clear()
+        submit(12.0)
+        backend.ordinaryTransactions = 1
+        backend.tasks.removeFirst().invoke()
+        backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().single().position.x shouldBe 12.0
+        backend.writes.filterIsInstance<WrapperPlayServerSetPassengers>().single().passengers.toList() shouldBe listOf(11, 100)
+        backend.tasks.size shouldBe 0
+        java.lang.ref.Reference.reachabilityFence(channel)
+    }
+
+    "replacing one attached generation never advertises the destroyed ID during a denied respawn" {
+        val channel = Any()
+        val state = PacketDisplayPassengerState()
+        val backend = RecordingPacketBackend()
+        val connection = PacketDisplayAttachment(channel, Logger.getAnonymousLogger(), backend, state)
+        val initial = frame(100).copy(attachmentVehicleId = 77)
+        val sibling = frame(101).copy(attachmentVehicleId = 77)
+        fun submit(display: PacketDisplayFrame) = connection.submit(
+            listOf(display, sibling), desiredPassengers = mapOf(77 to listOf(100, 101)),
+            nativePassengerSnapshots = mapOf(77 to listOf(12)),
+        )
+        submit(initial)
+        backend.runAll()
+        backend.clear()
+        backend.ordinaryTransactions = 0
+        submit(initial.copy(uuid = UUID.randomUUID()))
+        backend.tasks.removeFirst().invoke()
+        backend.writes.map { it::class.java.simpleName } shouldBe listOf(
+            "WrapperPlayServerSetPassengers", "WrapperPlayServerDestroyEntities",
+        )
+        state.observeNative(77, intArrayOf(13)).toList() shouldBe listOf(13, 101)
+        backend.clear()
+        backend.ordinaryTransactions = 1
+        backend.tasks.removeFirst().invoke()
+        backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().single().entityId shouldBe 100
+        backend.writes.filterIsInstance<WrapperPlayServerSetPassengers>().single().passengers.toList() shouldBe
+            listOf(13, 100, 101)
+        backend.tasks.size shouldBe 0
+        java.lang.ref.Reference.reachabilityFence(channel)
     }
 
     "native full passenger replacements retain current real IDs and only admitted fake IDs" {
@@ -996,7 +1119,7 @@ class PacketDisplayTransportTest : FreeSpec({
 
     "own passenger writes are not re-captured and same-channel failure cleanup preserves latest native IDs" {
         val channel = Any()
-        val backend = RecordingPacketBackend().apply { failOnFlush = 2 }
+        val backend = RecordingPacketBackend().apply { failOnFlush = 1 }
         val state = PacketDisplayPassengerState().apply { seedNative(77, listOf(11)) }
         backend.onWrite = { packet ->
             if (packet is WrapperPlayServerSetPassengers) {
@@ -1179,7 +1302,7 @@ class PacketDisplayTransportTest : FreeSpec({
         val channel = Any()
         val aState = PacketDisplayPassengerState(service.open(channel))
         val bState = PacketDisplayPassengerState(service.open(channel))
-        val aBackend = RecordingPacketBackend().apply { ordinaryTransactions = 1 }
+        val aBackend = RecordingPacketBackend().apply { ordinaryTransactions = 0 }
         val bBackend = RecordingPacketBackend()
         val a = PacketDisplayAttachment(channel, Logger.getAnonymousLogger(), aBackend, aState)
         val b = PacketDisplayAttachment(channel, Logger.getAnonymousLogger(), bBackend, bState)
@@ -1188,7 +1311,8 @@ class PacketDisplayTransportTest : FreeSpec({
         b.submit(listOf(second), desiredPassengers = mapOf(77 to listOf(200)), nativePassengerSnapshots = mapOf(77 to listOf(11)))
         bBackend.runAll()
         a.submit(listOf(first), desiredPassengers = mapOf(77 to listOf(100)), nativePassengerSnapshots = mapOf(77 to listOf(11)))
-        aBackend.tasks.removeFirst().invoke() // spawn admitted; link rejected
+        aBackend.tasks.removeFirst().invoke()
+        aBackend.writes shouldBe emptyList()
         bState.observeNative(77, intArrayOf(12)).toList() shouldBe listOf(12, 200)
         aBackend.clear()
         aBackend.ordinaryTransactions = 1

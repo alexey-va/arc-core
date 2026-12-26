@@ -503,7 +503,12 @@ internal class PacketDisplayAttachment internal constructor(
         }
 
         val acknowledged = batch.previous.toMutableMap()
-        work.resyncVehicles.forEach { vehicleId -> submittedPassengers = submittedPassengers - vehicleId }
+        // A removed carrier ejects its children on the client. A replacement with the same
+        // network ID must not leave the old, unmounted display visible while admission waits.
+        // A previous slice may already have restored another carrier in this batch.
+        val invalidated = if (work.resyncVehicles.isEmpty()) emptySet()
+            else work.resyncVehicles.intersect(passengerState.invalidatedVehicles())
+        invalidated.forEach { vehicleId -> submittedPassengers = submittedPassengers - vehicleId }
         if (work.liveVehicleIds != null) {
             val departed = submittedPassengers.keys.filter { it !in work.liveVehicleIds }
             departed.forEach { vehicleId ->
@@ -512,19 +517,11 @@ internal class PacketDisplayAttachment internal constructor(
             }
         }
         val destroys = linkedSetOf<Int>().apply { addAll(synchronized(lock) { cleanupIds }) }
-        val forceDetachVehicles = linkedSetOf<Int>()
-        val resetVehicles = linkedSetOf<Int>()
         batch.previous.forEach { (id, old) ->
             val current = desiredFrames[id]
-            val reset = work.resetAll || old.chunkKey in work.resetChunks ||
-                (current != null && current.chunkKey in work.resetChunks)
+            val reset = work.resetAll || (old.attachmentVehicleId != null && old.attachmentVehicleId in invalidated) ||
+                old.chunkKey in work.resetChunks || (current != null && current.chunkKey in work.resetChunks)
             val replaced = current == null || !sameGeneration(old, current)
-            val relationReplaced = current != null &&
-                (!sameGeneration(old, current) || old.attachmentVehicleId != current.attachmentVehicleId)
-            if (old.attachmentVehicleId != null && (reset || relationReplaced)) {
-                forceDetachVehicles += old.attachmentVehicleId
-                if (reset) resetVehicles += old.attachmentVehicleId
-            }
             if (replaced || reset) destroys += id
         }
         val handoffFrames = desiredFrames.values.filter { current ->
@@ -537,15 +534,12 @@ internal class PacketDisplayAttachment internal constructor(
         var failed = false
         try {
             val detachUpdates = linkedMapOf<Int, List<Int>>()
-            (submittedPassengers.keys + forceDetachVehicles).forEach { vehicleId ->
-                val oldPassengers = submittedPassengers[vehicleId].orEmpty()
+            submittedPassengers.forEach { (vehicleId, oldPassengers) ->
                 val wanted = work.desiredPassengers[vehicleId].orEmpty()
                 val retained = oldPassengers.filter { id ->
-                    id in handoffIds || vehicleId !in resetVehicles && id in wanted
+                    id in handoffIds || (id !in destroys && id in wanted)
                 }
-                if (oldPassengers != retained && (oldPassengers.isNotEmpty() || retained.isNotEmpty())) {
-                    detachUpdates[vehicleId] = retained
-                }
+                if (oldPassengers != retained) detachUpdates[vehicleId] = retained
             }
             if (detachUpdates.isNotEmpty()) {
                 if (!writePassengerSets(channel, detachUpdates, work.nativePassengerSnapshots, cleanup = true)) return work
@@ -586,8 +580,8 @@ internal class PacketDisplayAttachment internal constructor(
                 acknowledged[id] = current
                 suspended.remove(id)
             }
-            // Admit each entity's spawn+metadata/update atomically. Large scenes
-            // can progressively appear even when their total size exceeds a burst.
+            // Unmounted entities progress individually. A mounted spawn also needs its
+            // passenger link: it will never get ordinary world-position updates.
             val frames = desiredFrames.values.filterNot { it.entityId in handoffIds }
             val start = frames.indexOfFirst { it.entityId == resumeEntityId }.coerceAtLeast(0)
             for (offset in frames.indices) {
@@ -612,6 +606,11 @@ internal class PacketDisplayAttachment internal constructor(
                 val current = if (wasSuspended) desired.copy(metadata = desired.metadata.copy(
                     interpolationDelay = 0, interpolationDuration = 0, teleportDuration = 0))
                     else desired.sampling?.pose(desired, old) ?: desired
+                if (old == null && current.attachmentVehicleId != null) {
+                    if (spawnMounted(channel, current, desiredFrames, work, acknowledged)) continue
+                    resumeEntityId = id
+                    return work.copy(resetChunks = emptySet(), resetAll = false)
+                }
                 val packets = if (old == null) {
                     listOf(spawnPacket(current), metadataPacket(current, metadataFor(current)))
                 } else {
@@ -665,6 +664,60 @@ internal class PacketDisplayAttachment internal constructor(
                 if (!failed) cleanupIds = emptySet()
             }
         }
+    }
+
+    /**
+     * Admit a bounded set of new siblings with one full passenger replacement. No earlier
+     * spawn may be left at the carrier's former position while the link waits for quota.
+     * A denied write rolls back its NPC leases and leaves the latest frame eligible for retry.
+     */
+    private fun spawnMounted(
+        channel: Any,
+        first: PacketDisplayFrame,
+        desired: Map<Int, PacketDisplayFrame>,
+        work: Pending,
+        acknowledged: MutableMap<Int, PacketDisplayFrame>,
+    ): Boolean {
+        val vehicle = checkNotNull(first.attachmentVehicleId)
+        val wanted = work.desiredPassengers[vehicle].orEmpty()
+        if (first.entityId !in wanted || passengerState.isDead(vehicle) || passengerState.isDisconnected()) return true
+        val parts = arrayListOf(first)
+        for (id in wanted) {
+            if (parts.size == MAX_MOUNT_SPAWNS) break
+            if (id == first.entityId || id in acknowledged) continue
+            val part = desired[id] ?: continue
+            if (part.attachmentVehicleId != vehicle || (part.pauseWhenNotObserved && work.view?.afk == true)) continue
+            parts.add(part)
+        }
+        val newChildren = arrayListOf<PacketDisplayFrame>()
+        parts.removeAll { part ->
+            val lease = part.attachmentLease ?: return@removeAll false
+            val registered = lease.hasChild(part.entityId)
+            if (!lease.registerChild(part.entityId, channel)) return@removeAll true
+            if (!registered) newChildren.add(part)
+            false
+        }
+        if (parts.isEmpty()) return true
+        val ids = parts.mapTo(hashSetOf(), PacketDisplayFrame::entityId)
+        val mounted = wanted.filter { it in ids || acknowledged[it]?.attachmentVehicleId == vehicle }
+        val packets = buildList {
+            for (part in parts) {
+                add(spawnPacket(part))
+                add(metadataPacket(part, metadataFor(part)))
+            }
+        }
+        synchronized(lock) { cleanupIds = cleanupIds + ids }
+        if (!writePassengerSets(channel, mapOf(vehicle to mounted), work.nativePassengerSnapshots,
+                cleanup = false, posePackets = packets)) {
+            newChildren.forEach { it.attachmentLease?.forgetChild(it.entityId) }
+            synchronized(lock) { cleanupIds = cleanupIds - ids }
+            return false
+        }
+        for (part in parts) {
+            acknowledged[part.entityId] = part
+            suspended.remove(part.entityId)
+        }
+        return true
     }
 
     private fun cleanup(channel: Any): Boolean {
@@ -904,6 +957,7 @@ internal class PacketDisplayAttachment internal constructor(
 
     private companion object {
         const val MAX_RESET_CHUNKS = 256
+        const val MAX_MOUNT_SPAWNS = 16
 
         fun captureFrames(frames: List<PacketDisplayFrame>): Map<Int, PacketDisplayFrame> =
             frames.associateBy(PacketDisplayFrame::entityId)

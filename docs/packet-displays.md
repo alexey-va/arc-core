@@ -156,8 +156,8 @@ choose a hand/shoulder anchor or promise yaw inheritance. The caller must accoun
 for the native passenger attachment point when converting a feet-relative pose to
 this passenger-local transform. Core snapshots the carrier's current native height
 and spawns the display at feet plus that height, preserving the local transform.
-This matches the 1.21.11 player passenger origin even before a rate-limited
-passenger link is admitted; it does not choose or alter the consumer's local pose.
+This matches the native 1.21.11 player passenger origin and preserves the
+consumer's local pose.
 Paper describes display passengers as appearing above the vehicle's head
 ([Paper display entity docs](https://docs.papermc.io/paper/dev/display-entities/)).
 
@@ -165,9 +165,13 @@ For an existing entity, an attachment change and its new pose share one ordinary
 budget admission: detach, metadata/teleport, then mount. A denied admission keeps
 the previous relation and pose together; unrelated privacy removals still use
 cleanup. The handoff is flushed once after all its packets have been written.
-Initial spawn and rate-limited first mounting retain their existing behavior.
-This orders the server's admitted batch; it does not establish client-tick
-atomicity, acknowledgement or visual acceptance.
+A new mounted display shares one ordinary admission with its spawn, metadata
+and initial passenger list. Up to 16 new parts on one carrier share that list.
+If admission is denied the affected parts stay invisible until a retry, with
+current tracking and the latest passenger list. This prevents a display from
+being left at its spawn coordinates while waiting for the mount link. It
+guarantees server submission order only. Client frame timing and movement
+smoothness require a separate client check.
 
 `PacketDisplay.followPlayerHead(player, worldOffset)` is the opt-in world-anchor
 alternative for camera-facing rows such as nameplates. Each frame uses player
@@ -188,8 +192,7 @@ smoothness or appearance.
 
 `attachTo(carrier: LivingEntity, passengerOrigin: Vector)` extends the same queue to
 tracked native mobs. Supply the current world-axis passenger-origin offset from
-carrier feet; the copied value places initial spawn correctly before a budgeted
-mount link is admitted. Core captures each distinct carrier once per refresh,
+carrier feet; the copied value places the initial spawn correctly in the batch that also mounts it. Core captures each distinct carrier once per refresh,
 including tracking and native passenger IDs, without treating it as an online
 viewer. Visibility also checks `Player.canSee(entity)` and carrier validity.
 The caller owns the exact client-version seat/bone geometry, local transform and
