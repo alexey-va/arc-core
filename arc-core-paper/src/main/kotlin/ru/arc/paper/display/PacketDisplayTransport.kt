@@ -65,6 +65,7 @@ internal interface PacketDisplayConnection {
     /** After prior admission completes, no submitted displays, links or deferred cleanup remain. */
     val isDrained: Boolean get() = false
 
+    /** A mounted frame requires its ID in the carrier's [desiredPassengers] list. Omitted links retire the display. */
     fun submit(
         desired: List<PacketDisplayFrame>,
         resetChunks: Set<Long> = emptySet(),
@@ -493,9 +494,15 @@ internal class PacketDisplayAttachment internal constructor(
             if (closing.get()) closed.completeExceptionally(CancellationException("Packet display channel closed before cleanup"))
             return null
         }
-        val desiredFrames = batch.desired.filterValues { it.attachmentLease?.isActive(channel) != false }
-        val work = batch.pending.copy(desiredPassengers = batch.pending.desiredPassengers.mapValues { (_, ids) ->
-            ids.filter(desiredFrames::containsKey)
+        val desiredFrames = batch.desired.filterValues { frame ->
+            val vehicle = frame.attachmentVehicleId
+            // prepareSubmission sorts each list. Reject incomplete relations before computing
+            // removals and handoffs, including when a previously admitted child loses its link.
+            frame.attachmentLease?.isActive(channel) != false &&
+                (vehicle == null || batch.pending.desiredPassengers[vehicle].orEmpty().binarySearch(frame.entityId) >= 0)
+        }
+        val work = batch.pending.copy(desiredPassengers = batch.pending.desiredPassengers.mapValues { (vehicle, ids) ->
+            ids.filter { desiredFrames[it]?.attachmentVehicleId == vehicle }
         }.filterValues { it.isNotEmpty() })
         if (!synchronized(lock) { valid }) {
             synchronized(lock) { cleanupIds = cleanupIds + batch.previous.keys }
@@ -680,7 +687,7 @@ internal class PacketDisplayAttachment internal constructor(
     ): Boolean {
         val vehicle = checkNotNull(first.attachmentVehicleId)
         val wanted = work.desiredPassengers[vehicle].orEmpty()
-        if (first.entityId !in wanted || passengerState.isDead(vehicle) || passengerState.isDisconnected()) return true
+        if (passengerState.isDead(vehicle) || passengerState.isDisconnected()) return true
         val parts = arrayListOf(first)
         for (id in wanted) {
             if (parts.size == MAX_MOUNT_SPAWNS) break

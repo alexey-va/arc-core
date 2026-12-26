@@ -960,6 +960,30 @@ class PacketDisplayTransportTest : FreeSpec({
         }
     }
 
+    "an attached frame without its passenger list cannot spawn or strand a previously mounted ID" {
+        val channel = Any()
+        val backend = RecordingPacketBackend()
+        val connection = PacketDisplayAttachment(channel, Logger.getAnonymousLogger(), backend)
+        val mounted = frame(100).copy(attachmentVehicleId = 77)
+        connection.submit(listOf(mounted))
+        backend.runAll()
+        backend.writes shouldBe emptyList()
+        connection.submit(listOf(mounted), desiredPassengers = mapOf(77 to listOf(100)),
+            nativePassengerSnapshots = mapOf(77 to listOf(11)))
+        backend.runAll()
+        (backend.writes.last() as WrapperPlayServerSetPassengers).passengers.toList() shouldBe listOf(11, 100)
+        backend.clear()
+        backend.ordinaryTransactions = 0
+        connection.submit(listOf(mounted.copy(x = 10.0)))
+        backend.runAll()
+        backend.writes.map { it::class.java.simpleName } shouldBe listOf(
+            "WrapperPlayServerSetPassengers", "WrapperPlayServerDestroyEntities",
+        )
+        (backend.writes.first() as WrapperPlayServerSetPassengers).passengers.toList() shouldBe listOf(11)
+        (backend.writes.last() as WrapperPlayServerDestroyEntities).entityIds.toList() shouldBe listOf(100)
+        java.lang.ref.Reference.reachabilityFence(channel)
+    }
+
     "a deferred wearable appears only with its link, latest pose and the current native passengers" {
         val backend = RecordingPacketBackend().apply { ordinaryTransactions = 0 }
         val channel = Any()

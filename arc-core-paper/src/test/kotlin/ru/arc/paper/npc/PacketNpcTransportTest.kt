@@ -451,7 +451,10 @@ class PacketNpcTransportTest : FreeSpec({
         val destroyed = backend.writes.filterIsInstance<WrapperPlayServerDestroyEntities>().flatMap { it.entityIds.toList() }
         (destroyed.indexOf(child.entityId) < destroyed.indexOf(actor.entityId)) shouldBe true
         backend.clear()
-        displays.submitAsync(listOf(child)); backend.runAll()
+        // Even a complete, delayed mount request cannot revive the revoked generation.
+        displays.submitAsync(listOf(child), desiredPassengers = mapOf(actor.entityId to listOf(child.entityId)),
+            nativePassengerSnapshots = mapOf(actor.entityId to emptyList()), liveVehicleIds = setOf(actor.entityId))
+        backend.runAll()
         backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().size shouldBe 0
         java.lang.ref.Reference.reachabilityFence(channel)
     }
@@ -526,32 +529,44 @@ class PacketNpcTransportTest : FreeSpec({
         val displays = PacketDisplayAttachment(channel, Logger.getAnonymousLogger(), backend)
         fun child(id: Int) = PacketDisplayFrame(id, UUID(0, id.toLong()), 0.0, 65.8, 0.0, 0f, 0f,
             PacketDisplayMetadata(PacketDisplayContent.Text(Component.text("Resident"))), actor.worldId, actor.entityId, lease)
+        // PaperPacketDisplays captures the visible children and their passenger list together.
+        fun show(vararg children: PacketDisplayFrame) = displays.submit(
+            children.toList(), desiredPassengers = mapOf(actor.entityId to children.map { it.entityId }),
+            nativePassengerSnapshots = mapOf(actor.entityId to emptyList()), liveVehicleIds = setOf(actor.entityId),
+        )
+        backend.clear()
         backend.ordinary = false
         repeat(100) { index ->
-            displays.submit(listOf(child(200 + index))); backend.runOne()
+            show(child(200 + index)); backend.runOne()
+            backend.tasks.size shouldBe 1
             lease.childIds().size shouldBe 0
             displays.submit(emptyList()); backend.runAll()
             lease.childIds().size shouldBe 0
         }
+        backend.writes shouldBe emptyList()
         backend.ordinary = true
         val admitted = child(400)
-        displays.submit(listOf(admitted)); backend.runAll()
+        show(admitted); backend.runAll()
+        backend.writes.filterIsInstance<WrapperPlayServerSetPassengers>().single().passengers.toList() shouldBe listOf(400)
         lease.childIds().toSet() shouldBe setOf(admitted.entityId)
         backend.ordinary = false
         val updated = admitted.copy(metadata = PacketDisplayMetadata(PacketDisplayContent.Text(Component.text("Changed"))))
-        displays.submit(listOf(updated)); backend.runOne()
+        show(updated); backend.runOne()
+        backend.tasks.size shouldBe 1
         lease.childIds().toSet() shouldBe setOf(admitted.entityId)
-        displays.submit(listOf(admitted)); backend.runAll()
+        show(admitted); backend.runAll()
         backend.ordinary = true
         backend.clear()
         backend.failAfter = 1
         val partial = child(401)
-        displays.submit(listOf(admitted, partial)); backend.runOne()
+        show(admitted, partial); backend.runOne()
+        (backend.writes.single() as WrapperPlayServerSpawnEntity).entityId shouldBe partial.entityId
         lease.childIds().toSet() shouldBe setOf(admitted.entityId, partial.entityId)
         backend.clear()
         connection.closeAsync(); backend.runAll()
-        backend.writes.filterIsInstance<WrapperPlayServerDestroyEntities>().flatMap { it.entityIds.toList() }.toSet() shouldBe
-            setOf(actor.entityId, admitted.entityId, partial.entityId)
+        val destroyed = backend.writes.filterIsInstance<WrapperPlayServerDestroyEntities>().flatMap { it.entityIds.toList() }
+        destroyed.toSet() shouldBe setOf(actor.entityId, admitted.entityId, partial.entityId)
+        destroyed.last() shouldBe actor.entityId
         java.lang.ref.Reference.reachabilityFence(channel)
     }
 })
