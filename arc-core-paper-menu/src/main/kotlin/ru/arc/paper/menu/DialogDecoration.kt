@@ -2,6 +2,7 @@ package ru.arc.paper.menu
 
 import net.kyori.adventure.key.Key
 import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.ComponentIteratorType
 import net.kyori.adventure.text.TextComponent
 import net.kyori.adventure.text.format.NamedTextColor
 import net.kyori.adventure.text.format.ShadowColor
@@ -38,8 +39,13 @@ class DialogDecoration(font: Key, positiveSpace: Int, negativeSpace: Int) {
     }
 
     companion object {
+        /** Relative to the native button's 2px content inset, hence x=32 on the widget. */
+        const val BUTTON_TEXT_X = 30
+        private val libraryFont = Key.key("arc:dialog_ui")
+        private val buttonFont = Key.key("arc:dialog_button_icons")
+
         /** Explicit opt-in to the published library; callers retain their unavailable-pack fallback. */
-        @JvmStatic fun library(): DialogDecoration = DialogDecoration(Key.key("arc:dialog_ui"), 0xF9F00, 0xF9F10)
+        @JvmStatic fun library(): DialogDecoration = DialogDecoration(libraryFont, 0xF9F00, 0xF9F10)
 
         /** The bitmap stays white in a 12px slot; the caller's native label and meaning are preserved. */
         @JvmStatic fun fieldLabel(icon: FieldIcon, label: Component): Component {
@@ -237,16 +243,43 @@ class DialogDecoration(font: Key, positiveSpace: Int, negativeSpace: Int) {
         val text = reserved ?: singleLine(label, advance) ?: return label
         val shownIcon = icon.takeIf { reserved != null }
         val output = Row()
-        output.at(-1, glyph(frame.left), frame.left.advance)
-        val right = advance - (frame.right.advance - 1)
-        fill(output, frame.fill, frame.left.advance - 2, right)
-        output.at(right, glyph(frame.right), frame.right.advance)
+        output.frame(frame, advance)
         output.at(if (reserved != null) 30 else 0, text, if (reserved != null) width - 64 else advance)
         if (shownIcon != null) {
             val x = if (iconOnRight) width - 18 - (shownIcon.advance - 1) else 14
             output.at(x, glyph(shownIcon), shownIcon.advance)
         }
         return output.finish(advance)
+    }
+
+    /**
+     * Opt-in library buttons reserve a common left column. A right paging arrow
+     * leaves its caption centred. An unsupported icon or custom theme returns
+     * null so the caller can keep its own legacy artwork.
+     */
+    fun iconButtonLabel(
+        label: Component, width: Int, point: Int, frame: ButtonFrame? = null, iconOnRight: Boolean = false,
+    ): Component? {
+        if (width !in 64..1020) return label
+        val advance = width - 4
+        val row = Row()
+        if (frame != null) row.frame(frame, advance)
+        if (!row.buttonIcon(point, if (iconOnRight) width else null)) return null
+        val room = if (iconOnRight) width - 64 else advance - BUTTON_TEXT_X
+        val length = DialogTextLayout.naturalWidth(label)
+        if (length == null || length !in 1..room ||
+            label.iterable(ComponentIteratorType.DEPTH_FIRST).any { it is TextComponent && '\n' in it.content() }) {
+            return if (frame == null) label else buttonLabel(label, width, frame)
+        }
+        row.at(if (iconOnRight) (advance - length) / 2 else BUTTON_TEXT_X, label, length)
+        return row.finish(advance)
+    }
+
+    private fun Row.frame(frame: ButtonFrame, advance: Int) {
+        at(-1, frame.left)
+        val right = advance - (frame.right.advance - 1)
+        tile(frame.left.advance - 2, right, frame.fill)
+        at(right, frame.right)
     }
 
     /** Open corners surround a short, wrapped native text block; unsupported text remains readable. */
@@ -327,6 +360,24 @@ class DialogDecoration(font: Key, positiveSpace: Int, negativeSpace: Int) {
         private var cursor = 0
         fun at(x: Int, piece: Glyph) = at(x, glyph(piece), piece.advance)
         fun tile(start: Int, end: Int, piece: Glyph) = fill(this, piece, start, end)
+
+        /**
+         * Place one measured library icon. Only a declared button glyph is
+         * eligible. A missing glyph leaves the cursor untouched for fallback.
+         * [mirrorInWidth] is the full widget width for a right-side icon.
+         */
+        fun buttonIcon(point: Int, mirrorInWidth: Int? = null): Boolean {
+            if (font != libraryFont || !Character.isValidCodePoint(point) || point in 0xD800..0xDFFF) return false
+            val action = point in 0xF9060..0xF9073
+            val bitmap = Component.text(Character.toString(point), NamedTextColor.WHITE)
+                .font(buttonFont).decorations(undecorated)
+            val icon = if (action) bitmap else bitmap.shadowColor(ShadowColor.none())
+            val advance = DialogTextLayout.naturalWidth(icon) ?: return false
+            val size = if (action) 14 else 16
+            val inset = 18 - size / 2
+            at(if (mirrorInWidth == null) inset else mirrorInWidth - 4 - inset - size, icon, advance)
+            return true
+        }
 
         fun at(x: Int, content: Component, advance: Int) {
             move(x - cursor)

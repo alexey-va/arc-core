@@ -105,6 +105,50 @@ class DialogDecorationTest : FreeSpec({
         }
     }
 
+    "opt-in button glyphs keep labels at x32, preserve the frame and only suppress section shadows" {
+        val library = DialogDecoration.library()
+        val label = Component.text("Особенности сервера ›", NamedTextColor.GOLD)
+        val section = measure(requireNotNull(library.iconButtonLabel(label, 166, 0x10A010))).single()
+        section.width shouldBe 162
+        val glyph = section.ink.first()
+        glyph.point shouldBe 0x10A010
+        glyph.x + 2 shouldBe 12
+        glyph.style.font() shouldBe Key.key("arc:dialog_button_icons")
+        glyph.style.color() shouldBe NamedTextColor.WHITE
+        glyph.style.shadowColor() shouldBe ShadowColor.none()
+        section.ink[1].x + 2 shouldBe 32
+        section.ink[1].style.color() shouldBe NamedTextColor.GOLD
+        val action = measure(requireNotNull(library.iconButtonLabel(Component.text("Поиск"), 166, 0xF9066))).single()
+        action.width shouldBe 162
+        action.ink.first().x + 2 shouldBe 13
+        action.ink.first().style.shadowColor() shouldBe null
+        action.ink[1].x + 2 shouldBe 32
+        val next = Component.text("Страница 2 ›")
+        val paging = measure(requireNotNull(library.iconButtonLabel(next, 220, 0xF9064, iconOnRight = true))).single()
+        paging.width shouldBe 216
+        paging.ink.first().x + 2 shouldBe 220 - 27
+        paging.ink[1].x + 2 shouldBe (220 - measure(next).single().width) / 2
+    }
+
+    "unregistered glyphs and custom faces leave room for the original provider" {
+        val library = DialogDecoration.library()
+        val label = Component.text("Топоры")
+        decoration.iconButtonLabel(label, 150, 0x1FA93) shouldBe null
+        for (point in listOf(0xE511, 0xE184, 0xE524, 0xF9067, 0x10A020)) {
+            library.iconButtonLabel(label, 150, point) shouldBe null
+            val unchanged = library.buttonLabel(150) {
+                buttonIcon(point) shouldBe false
+                at(0, label, measure(label).single().width)
+            }
+            measure(unchanged).single().width shouldBe 146
+        }
+        val multi = label.appendNewline().append(label)
+        library.iconButtonLabel(multi, 166, 0x1FA93) shouldBe multi
+        library.iconButtonLabel(label, 52, 0x1FA93) shouldBe label
+        val unknown = Component.translatable("gui.back")
+        library.iconButtonLabel(unknown, 150, 0xF9063) shouldBe unknown
+    }
+
     "unmeasured or multiline labels preserve the original native label without partial artwork" {
         val unknown = Component.translatable("gui.back")
         decoration.buttonLabel(unknown, 166, frame, icon) shouldBe unknown
