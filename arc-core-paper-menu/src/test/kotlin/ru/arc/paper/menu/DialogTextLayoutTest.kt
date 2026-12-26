@@ -57,6 +57,26 @@ class DialogTextLayoutTest : FreeSpec({
         fonts.getAsJsonObject("minecraft:default").getAsJsonObject("normal").get("U+0020").asInt shouldBe 4
         fonts.getAsJsonObject("minecraft:default").getAsJsonObject("normal").get("U+1F4B0").asInt shouldBe 10
     }
+    "heading faces cover both alphabets and page numbers without changing embedded icons" {
+        val alphabet = ('А'..'я').joinToString("") + "Ёё" + ('A'..'Z').joinToString("") +
+            ('a'..'z').joinToString("") + "0123456789 · / — «» … №"
+        val sample = Component.text("Скорен · рыба-свинья")
+        val icon = Component.text("\uE53C").font(Key.key("minecraft:default"))
+        var previous = requireNotNull(DialogTextLayout.naturalWidth(sample))
+        for (face in listOf(DialogHeading.H3, DialogHeading.H2, DialogHeading.H1)) {
+            val heading = face.apply(sample)
+            val width = requireNotNull(DialogTextLayout.naturalWidth(heading))
+            (width > previous) shouldBe true
+            previous = width
+            val plain = face.apply(Component.text(alphabet))
+            val normal = requireNotNull(DialogTextLayout.naturalWidth(plain))
+            DialogTextLayout.naturalWidth(plain.decorate(TextDecoration.BOLD)) shouldBe normal + alphabet.length
+            DialogTextLayout.naturalWidth(face.apply(sample.append(icon))) shouldBe width + 25
+        }
+        sample.font() shouldBe null
+        DialogTextLayout.glyphWidth('\uE53B') shouldBe 25
+        DialogTextLayout.glyphWidth('\uE53C') shouldBe 25
+    }
     "farm point glyph has measured normal and bold advances" {
         DialogTextLayout.glyphWidth('\uE5A0') shouldBe 9
         listOf(false, true).forEach { bold ->

@@ -345,19 +345,24 @@ class PaperDialogRuntimeTest : FreeSpec({
                         buttons = listOf(button("settings") {
                             // Public entry helpers called from a menu must not reset its history.
                             runtime.beginFlow(player)
-                            runtime.openInFlow(player, PaperDialogScreen(Component.text("Settings"), id = "settings",
+                            val child = PaperDialogScreen(Component.text("Settings"), id = "settings",
                                 buttons = listOf(button("change") { value = 60 }),
-                                exitButton = button("back") { semanticParentCalls++ }),
-                                null, { dismissed++ })
+                                exitButton = button("back") { semanticParentCalls++ })
+                            runtime.willReturnAfterShow(player, child, false) shouldBe true
+                            runtime.willReturnAfterShow(player, child, true) shouldBe false
+                            runtime.openInFlow(player, child, null, { dismissed++ })
                         }), exitButton = button("back") { semanticParentCalls++ }),
                         ::root, { dismissed++ })
                 }
                 runtime.beginFlow(player)
                 root()
+                runtime.willReturnAfterShow(player, displayed, false) shouldBe false
                 click("settings")
+                runtime.willReturnAfterShow(player, displayed, false) shouldBe true
                 value = 60
                 click("back")
                 displayed.title shouldBe Component.text("Saved 60")
+                runtime.willReturnAfterShow(player, displayed, false) shouldBe false
                 dismissed shouldBe 1
                 semanticParentCalls shouldBe 0
                 click("back")

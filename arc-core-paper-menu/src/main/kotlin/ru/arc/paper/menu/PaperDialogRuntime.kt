@@ -126,8 +126,7 @@ class PaperDialogRuntime internal constructor(
         if (!history.canShow(owner, allowImplicitRoot, root?.id)) return false
         cancelPreparation(player.uniqueId)
         val visit = Visit(screen, reopen, onDismiss, closeOnEscape)
-        val key = if (screen.id == "dialog") screen.title.toString() else screen.id
-        if (!history.show(owner, key,
+        if (!history.show(owner, screen.historyKey,
                 Runnable { deactivate(player, visit) },
                 Runnable { dismiss(player, visit) },
                 Runnable {
@@ -228,8 +227,7 @@ class PaperDialogRuntime internal constructor(
             preparations.remove(player.uniqueId, result)
             val history = history(player)!!
             val visit = Visit(screen, reopen, onDismiss, closeOnEscape)
-            val key = if (screen.id == "dialog") screen.title.toString() else screen.id
-            if (!history.show(owner, key, Runnable { deactivate(player, visit) }, Runnable { dismiss(player, visit) }, Runnable {
+            if (!history.show(owner, screen.historyKey, Runnable { deactivate(player, visit) }, Runnable { dismiss(player, visit) }, Runnable {
                     if (!closed) {
                         currentVisits[player.uniqueId] = visit
                         if (visit.reopen != null) visit.reopen.invoke()
@@ -315,6 +313,20 @@ class PaperDialogRuntime internal constructor(
     fun hasCurrentVisit(player: Player): Boolean {
         requirePrimaryThread()
         return !closed && player.isOnline && history(player, create = false)?.owner != null
+    }
+
+    private val PaperDialogScreen.historyKey: String
+        get() = if (id == "dialog") title.toString() else id
+
+    /**
+     * Predict the native footer for a custom exit label on the primary thread.
+     * Call after [beginFlow] and immediately before [openInFlow]. Does not start
+     * a flow or record a visit. Recompute on refresh and after asynchronous work.
+     */
+    fun willReturnAfterShow(player: Player, screen: PaperDialogScreen, closeOnEscape: Boolean): Boolean {
+        requirePrimaryThread()
+        return !closeOnEscape && !closed && player.isOnline &&
+            history(player, create = false)?.hasPreviousAfterShow(owner, screen.historyKey) == true
     }
 
     /** Return after a completed child action without adding the parent to history again. */
@@ -546,8 +558,7 @@ class PaperDialogRuntime internal constructor(
 
     private fun historyFooter(player: Player, screen: PaperDialogScreen, id: PaperDialogActionId, closeOnEscape: Boolean): PaperDialogButton {
         val exit = screen.exitButton
-        val key = if (screen.id == "dialog") screen.title.toString() else screen.id
-        val returns = !closeOnEscape && history(player, create = false)?.hasPreviousAfterShow(owner, key) == true
+        val returns = willReturnAfterShow(player, screen, closeOnEscape)
         // Minecraft 26.3 removes mco.selectServer.close after loading its language packs.
         val caption = if (returns) Component.translatable("gui.back", NamedTextColor.WHITE)
         else Component.translatable("mco.notification.dismiss", "Закрыть", NamedTextColor.WHITE)
