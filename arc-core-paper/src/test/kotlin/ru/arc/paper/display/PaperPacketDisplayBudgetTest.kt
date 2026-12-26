@@ -10,6 +10,7 @@ import org.bukkit.Location
 import org.bukkit.World
 import org.bukkit.block.data.BlockData
 import org.bukkit.entity.Player
+import org.bukkit.event.player.PlayerTeleportEvent
 import org.bukkit.inventory.ItemStack
 import ru.arc.core.BudgetedTaskQueue
 import ru.arc.core.LifecycleTaskScope
@@ -29,6 +30,50 @@ import java.util.logging.LogRecord
 import java.util.logging.Level
 
 class PaperPacketDisplayBudgetTest : FreeSpec({
+    "same-world teleport and removal fence work already captured for the old position" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.loadPlugin<TestPaperPlugin>()
+            val world = paper.addSimpleWorld("teleport-fence")
+            val player = paper.addPlayer("Viewer")
+            val scheduler = TestTaskScheduler()
+            val work = BudgetedTaskQueue(LifecycleTaskScope(scheduler), 1, Long.MAX_VALUE)
+            val cleanup = QueueCleanup()
+            val transport = BudgetTransport()
+            val start = Location(world, 0.0, 64.0, 0.0)
+            val end = Location(world, 100.0, 64.0, 0.0)
+            val viewer = fixedAudience(player, world.uid).capture().single()
+            var x = start.x
+            val audience = object : TestPacketDisplayAudience() {
+                override fun checkThread() = Unit
+                override fun capture() = listOf(viewer.copy(x = x))
+            }
+            val displays = PaperPacketDisplays(plugin, transport, LifecycleTaskScope(TestTaskScheduler()),
+                audience, work, false, cleanup)
+            val marker = displays.spawnText(start, Component.text("near"))
+            fun done() = displays.refresh().also { scheduler.tick(12) }.join()
+            done()
+            val warm = displays.refresh()
+            scheduler.tick(2)
+            x = end.x
+            plugin.server.pluginManager.callEvent(PlayerTeleportEvent(player, start, end, PlayerTeleportEvent.TeleportCause.PLUGIN))
+            scheduler.tick(12)
+            warm.join()
+            transport.frames.size shouldBe 1
+            done()
+            transport.frames.last() shouldBe emptyList()
+            x = start.x
+            val returning = displays.refresh()
+            scheduler.tick(3)
+            marker.remove()
+            scheduler.tick(12)
+            returning.join()
+            transport.frames.size shouldBe 2
+            done()
+            transport.frames.last() shouldBe emptyList()
+            val closing = displays.closeAsync(); cleanup.drain(closing); work.close()
+        }
+    }
+
     "privacy revoked during a warmed static sweep cannot publish cached visibility" {
         MockBukkitTestRuntime.open().use { paper ->
             val plugin = paper.loadPlugin<TestPaperPlugin>()
@@ -83,6 +128,42 @@ class PaperPacketDisplayBudgetTest : FreeSpec({
         }
     }
 
+    "a static scene never caches a mixed chunk result across a yield" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.loadPlugin<TestPaperPlugin>()
+            val world = paper.addSimpleWorld("static-chunk-fence")
+            val player = paper.addPlayer("Viewer")
+            val scheduler = TestTaskScheduler()
+            val work = BudgetedTaskQueue(LifecycleTaskScope(scheduler), 1, Long.MAX_VALUE)
+            val cleanup = QueueCleanup()
+            val transport = BudgetTransport()
+            var sent = true
+            var probes = 0
+            val snapshot = fixedAudience(player, world.uid).capture().single().copy(sentChunks = { probes++; sent })
+            val audience = object : TestPacketDisplayAudience() {
+                override fun checkThread() = Unit
+                override fun capture() = listOf(snapshot)
+            }
+            val displays = PaperPacketDisplays(plugin, transport, LifecycleTaskScope(TestTaskScheduler()),
+                audience, work, false, cleanup)
+            repeat(17) { displays.spawnText(Location(world, 0.0, 64.0, 0.0), Component.empty()) }
+            val interrupted = displays.refresh()
+            scheduler.tick(4) // Audience, two frame batches and the first 16 visibility checks.
+            probes shouldBe 1
+            sent = false
+            scheduler.tick(10)
+            interrupted.join()
+            probes shouldBe 2
+            transport.frames shouldBe emptyList()
+            sent = true
+            val fresh = displays.refresh()
+            scheduler.tick(10)
+            fresh.join()
+            transport.frames.single().size shouldBe 17
+            val closing = displays.closeAsync(); cleanup.drain(closing); work.close()
+        }
+    }
+
     "a grouped scene rechecks the sent chunk after every yield and shares hits and misses within a batch" {
         MockBukkitTestRuntime.open().use { paper ->
             val plugin = paper.loadPlugin<TestPaperPlugin>()
@@ -97,7 +178,7 @@ class PaperPacketDisplayBudgetTest : FreeSpec({
                 var reads = 0
                 override fun contains(element: Long): Boolean { reads++; return element in sent }
             }
-            val viewer = fixedAudience(player, world.uid).capture().single().copy(sentChunks = chunks)
+            val viewer = fixedAudience(player, world.uid).capture().single().copy(sentChunks = chunks::contains)
             val audience = object : TestPacketDisplayAudience() {
                 override fun checkThread() = Unit
                 override fun capture() = listOf(viewer)
@@ -166,7 +247,7 @@ class PaperPacketDisplayBudgetTest : FreeSpec({
             val cleanup = QueueCleanup()
             val transport = BudgetTransport()
             val sent = mutableSetOf(0L)
-            val snapshot = fixedAudience(player, world.uid).capture().single().copy(sentChunks = sent)
+            val snapshot = fixedAudience(player, world.uid).capture().single().copy(sentChunks = sent::contains)
             val audience = object : TestPacketDisplayAudience() {
                 override fun checkThread() = Unit
                 override fun capture() = listOf(snapshot)
@@ -366,7 +447,7 @@ class PaperPacketDisplayBudgetTest : FreeSpec({
                 val audience = object : TestPacketDisplayAudience() {
                     override fun checkThread() = Unit
                     override fun capture() = players.map { PacketDisplayViewer(it, it.uniqueId, world.uid, it.entityId,
-                        emptySet(), 0.0, 64.0, 0.0, setOf(0L), height = 1.8) }
+                        emptySet(), 0.0, 64.0, 0.0, { key -> key == 0L }, height = 1.8) }
                 }
                 val displays = PaperPacketDisplays(plugin, transport, LifecycleTaskScope(TestTaskScheduler()), audience,
                     work, false, cleanup, java.util.function.LongSupplier { tick })
@@ -652,7 +733,7 @@ class PaperPacketDisplayBudgetTest : FreeSpec({
 private fun fixedAudience(player: Player?, world: UUID) = object : TestPacketDisplayAudience() {
     override fun checkThread() = Unit
     override fun capture() = player?.let { listOf(PacketDisplayViewer(it, it.uniqueId, world, it.entityId,
-        emptySet(), 0.0, 64.0, 0.0, setOf(0L), height = 1.8)) }.orEmpty()
+        emptySet(), 0.0, 64.0, 0.0, { key -> key == 0L }, height = 1.8)) }.orEmpty()
 }
 private class QueueCleanup : ArcNativeCleanupService {
     val scheduler = TestTaskScheduler()

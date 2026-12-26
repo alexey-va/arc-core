@@ -69,7 +69,7 @@ class PaperPacketNpcsTest : FreeSpec({
                 f.refresh()
                 f.backend.writes.filterIsInstance<WrapperPlayServerDestroyEntities>().single()
                 f.backend.clear()
-                f.audience.values = listOf(f.viewer.copy(sentChunks = emptySet()))
+                f.audience.values = listOf(f.viewer.copy(sentChunks = { false }))
                 f.refresh()
                 f.backend.writes.size shouldBe 0
                 f.audience.values = listOf(f.viewer.copy(worldId = UUID.randomUUID()))
@@ -455,7 +455,7 @@ private class NpcFixture(observations: ArcSceneObservationService? = null) : Aut
         every { player.world } answers { playerWorld }
         every { player.eyeLocation } answers { eye.clone() }
         every { player.location } answers { eye.clone().subtract(0.0, 1.62, 0.0) }
-        every { player.sentChunkKeys } answers { chunks }
+        every { player.isChunkSent(any<Long>()) } answers { firstArg<Long>() in chunks }
         every { player.getAttribute(Attribute.ENTITY_INTERACTION_RANGE) } returns null
         every { plugin.isEnabled } returns true
         every { plugin.logger } returns Logger.getAnonymousLogger()
@@ -466,7 +466,7 @@ private class NpcFixture(observations: ArcSceneObservationService? = null) : Aut
         var nextId = 1
         every { transport.nextEntityId(any()) } answers { nextId++ }
         every { transport.connection(player) } answers { connection }
-        viewer = PacketDisplayViewer(player, playerId, worldId, 900, emptySet(), 0.0, 64.0, -2.0, setOf(0L), height = 1.8)
+        viewer = PacketDisplayViewer(player, playerId, worldId, 900, emptySet(), 0.0, 64.0, -2.0, player::isChunkSent, height = 1.8)
         audience.values = listOf(viewer)
         owner = PaperPacketNpcs(plugin, "test-npcs", scope, audience,
             BudgetedTaskQueue(scope, maximumNanos = Long.MAX_VALUE), true, cleanup, null, transport)

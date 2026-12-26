@@ -97,7 +97,8 @@ The service runs one coalesced sweep at a time through the runtime's shared
 `BudgetedTaskQueue`. Audience/tracking entries, carrier visibility, uncached
 audience predicates and final connection checks keep individual native steps.
 Frame copies, unattached viewer/display checks and cached group results use
-batches of up to 16 memory-only operations. For player and mob attachments,
+batches of up to 16 operations, including point queries via `Player.isChunkSent(long)`
+on the server thread. For player and mob attachments,
 explicit audience, world and range exclusions share those batches. Rejected
 labels never query the carrier's visibility. Eligible labels still check the
 live carrier and recheck display visibility after a possible yield.
@@ -105,18 +106,18 @@ Location world IDs and item/block protocol contents are captured
 when handles are created or changed. The queue checks its aggregate time budget
 between chunks. Passing the runtime queue shares its count/time allowance;
 legacy constructors create one owner queue. Timer pulses do not accumulate sweeps
-while native capture or event-loop admission is incomplete. World/respawn/chunk
+while native capture or event-loop admission is incomplete. Teleports, world/respawn/chunk
 changes and explicit privacy changes fence a partially captured view. Large
 scenes may take multiple ticks to capture; geometry, population and visibility
-limits are unchanged. Paper's sent-chunk snapshot getter remains one indivisible
-native call.
+limits are unchanged. Display owners never copy the player's full sent-chunk table.
 
 Unchanged handles reuse their detached frame and metadata; moving handles reuse
 metadata until a visual property changes. Equal content, transform and position
 assignments keep that snapshot. A scene without attachments also reuses its
 captured frame list. For a previously observed viewer, a scene without attachments
 or audience groups reuses visibility only while its revision, the viewer's
-position/world/entity, received chunks and reset epoch match. Dynamic groups and
+position/world/entity, eligible scene chunks and reset epoch match. Each refresh
+rechecks both previously sent and missing keys in batches of at most 16. Dynamic groups and
 carrier visibility still run each refresh. Camera/AFK capture, participants,
 connection checks and replay submission remain live even when static visibility
 is reused. Cached results retire with the viewer/owner and never retain a Player.

@@ -301,7 +301,7 @@ private fun nameplateViewer(player: Player): PacketDisplayViewer = player.locati
         x = location.x,
         y = location.y,
         z = location.z,
-        sentChunks = emptySet(),
+        sentChunks = { false },
         height = 1.8,
     )
 }

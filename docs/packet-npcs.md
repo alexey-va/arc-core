@@ -141,8 +141,9 @@ current interaction reach (bounded at six blocks plus 0.1 tolerance) and block
 occlusion. The callback must still validate its own permission, economy, activity
 and mutation conditions. Packet IDs or click intent alone never authorize work.
 
-One shared native queue slices viewer capture and actor visibility; every sixteen
-memory-only visibility checks yields. Packet preparation, metadata/equipment
+One shared native queue slices viewer capture and actor visibility into batches
+of up to sixteen checks. Visibility and interaction query `Player.isChunkSent(long)`
+on the server thread for the actor’s chunk. Packet preparation, metadata/equipment
 deltas and encoding run on the captured connection's Netty loop through
 `PaperVisualPackets`. Each connection retains one newest pending frame and one
 retry. Unchanged actors emit nothing. Coalesced swing/hurt counters yield at most

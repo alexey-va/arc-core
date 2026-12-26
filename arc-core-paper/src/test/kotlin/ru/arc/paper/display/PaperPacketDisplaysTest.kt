@@ -11,6 +11,7 @@ import io.mockk.verify
 import io.papermc.paper.event.packet.PlayerChunkUnloadEvent
 import net.kyori.adventure.text.Component
 import org.bukkit.Location
+import org.bukkit.Chunk
 import org.bukkit.Color
 import org.bukkit.Material
 import org.bukkit.World
@@ -302,6 +303,57 @@ class PaperPacketDisplaysTest : FreeSpec({
                 paused.map { it.view?.afk } shouldBe listOf(true, true)
                 capture().map { it.view?.afk } shouldBe listOf(false, false)
                 paused.map { it.view?.afk } shouldBe listOf(true, true)
+            }
+        }
+    }
+
+    "Bukkit probes only eligible scene chunks and rechecks cached hits and misses per stationary viewer" {
+        failOnUnsupportedMockBukkitOperation {
+            MockBukkitTestRuntime.open().use { paper ->
+                val plugin = paper.loadPlugin<TestPaperPlugin>()
+                val world = paper.addSimpleWorld("point-queries")
+                val location = Location(world, 1.0, 64.0, 1.0)
+                val west = Chunk.getChunkKey(-1, 0)
+                val transport = RecordingTransport()
+                testPacketDisplays(plugin, transport, LifecycleTaskScope(TestTaskScheduler()), BukkitPacketDisplayAudience).use { displays ->
+                    val near = displays.spawnText(location, Component.text("near"))
+                    val edge = displays.spawnText(location.clone().apply { x = -0.5 }, Component.text("edge"))
+                    displays.spawnText(location.clone().apply { x = 33.0 }, Component.empty()).isVisibleByDefault = false
+                    displays.spawnText(location.clone().apply { x = 96.0 }, Component.empty())
+                    displays.spawnText(Location(paper.addSimpleWorld("elsewhere"), 48.0, 64.0, 1.0), Component.empty())
+                    displays.refreshFully()
+                    transport.connections.size shouldBe 0
+                    fun join(name: String) = RespawnAudiencePlayer(paper.server, name).also {
+                        paper.server.addPlayer(it)
+                        it.setLocation(location)
+                    }
+                    val first = join("First")
+                    displays.refreshFully()
+                    fun visible(player: Player) = transport.forPlayer(player).last().frames.map { it.entityId }.toSet()
+                    visible(first) shouldBe setOf(near.entityId)
+                    first.sentChunkReads shouldBe 2
+                    displays.refreshFully()
+                    first.sentChunkReads shouldBe 4
+                    val second = join("Second")
+                    val third = join("Third")
+                    first.sent = setOf(west)
+                    third.sent = setOf(0L, west)
+                    displays.refreshFully()
+                    visible(first) shouldBe setOf(edge.entityId)
+                    visible(second) shouldBe setOf(near.entityId)
+                    visible(third) shouldBe setOf(near.entityId, edge.entityId)
+                    first.sent = emptySet()
+                    displays.refreshFully()
+                    visible(first) shouldBe emptySet()
+                    first.sent = setOf(0L)
+                    edge.remove()
+                    displays.refreshFully()
+                    visible(first) shouldBe setOf(near.entityId)
+                    visible(third) shouldBe setOf(near.entityId)
+                    listOf(first, second, third).forEach {
+                        it.probed shouldBe setOf(0L, west)
+                    }
+                }
             }
         }
     }
@@ -967,7 +1019,7 @@ private fun viewer(
     chunks: Set<Long> = setOf(0L),
     trackedBy: Set<UUID> = emptySet(),
 ) = PacketDisplayViewer(
-    player, player.uniqueId, world, player.entityId, trackedBy, x, 64.0, 1.0, chunks,
+    player, player.uniqueId, world, player.entityId, trackedBy, x, 64.0, 1.0, chunks::contains,
     player.passengers.map { it.entityId }, height = 1.8,
 )
 
@@ -980,6 +1032,8 @@ private class MutableAudience : TestPacketDisplayAudience() {
 private class RespawnAudiencePlayer(server: ServerMock, name: String) : PlayerMock(server, name) {
     var inWorld = true
     var sentChunkReads = 0
+    var sent = setOf(0L)
+    val probed = mutableSetOf<Long>()
     var observers = emptySet<Player>()
     var nativeHeight = 1.8
 
@@ -988,10 +1042,13 @@ private class RespawnAudiencePlayer(server: ServerMock, name: String) : PlayerMo
     override fun isValid(): Boolean = !isDead && inWorld
     override fun getTrackedBy(): Set<Player> = observers
     override fun getHeight(): Double = nativeHeight
-    override fun getSentChunkKeys(): Set<Long> {
+    override fun getSentChunkKeys(): Set<Long> = error("Do not copy the full sent chunk table")
+    override fun isChunkSent(chunkKey: Long): Boolean {
+        org.bukkit.Bukkit.isPrimaryThread() shouldBe true
         sentChunkReads++
+        probed.add(chunkKey)
         if (!inWorld) throw NullPointerException("Native player chunk loader is detached")
-        return setOf(0L)
+        return chunkKey in sent
     }
 }
 

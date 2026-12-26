@@ -10,10 +10,12 @@ import org.bukkit.World
 import org.bukkit.attribute.Attribute
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
+import org.bukkit.event.EventPriority
 import org.bukkit.event.HandlerList
 import org.bukkit.event.Listener
 import org.bukkit.event.player.PlayerChangedWorldEvent
 import org.bukkit.event.player.PlayerQuitEvent
+import org.bukkit.event.player.PlayerTeleportEvent
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.Plugin
 import org.bukkit.util.BoundingBox
@@ -197,8 +199,9 @@ class PaperPacketNpcs internal constructor(
             var batch = 0
             for ((actor, frame) in frames) {
                 val dx = frame.x - viewer.x; val dy = frame.y - viewer.y; val dz = frame.z - viewer.z
-                if (actor.audienceAllows(viewer.id) && frame.worldId == viewer.worldId && frame.chunkKey in viewer.sentChunks &&
-                    dx * dx + dy * dy + dz * dz <= actor.viewRange * actor.viewRange) desired.add(frame)
+                if (actor.audienceAllows(viewer.id) && frame.worldId == viewer.worldId &&
+                    dx * dx + dy * dy + dz * dz <= actor.viewRange * actor.viewRange &&
+                    frame.chunkKey in viewer.sentChunks) desired.add(frame)
                 if (++batch == 16) { batch = 0; yield(Unit) }
             }
             if (batch != 0) yield(Unit)
@@ -231,7 +234,7 @@ class PaperPacketNpcs internal constructor(
         if (!actor.audienceAllows(id) || lease.frame.lifetime !== actor.frame().lifetime) return
         val player = plugin.server.getPlayer(id) ?: return
         if (!player.isOnline || !player.isValid || player.isDead || player.world.uid != actor.world.uid) return
-        if (actor.frame().chunkKey !in player.sentChunkKeys) return
+        if (!player.isChunkSent(actor.frame().chunkKey)) return
         val eye = player.eyeLocation
         val location = actor.location
         if (player.location.distanceSquared(location) > actor.viewRange * actor.viewRange) return
@@ -257,6 +260,11 @@ class PaperPacketNpcs internal constructor(
         if (id in viewers) resetChunks.getOrPut(id, ::hashSetOf).add(chunk)
     }
     @EventHandler fun onWorldChange(event: PlayerChangedWorldEvent) = reset(event.player)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onTeleport(event: PlayerTeleportEvent) {
+        val id = event.player.uniqueId
+        if (!closed && id in epochs) epochs[id] = ++nextEpoch
+    }
     @EventHandler fun onRespawn(event: PlayerPostRespawnEvent) = reset(event.player)
     private fun reset(player: Player) {
         if (closed) return

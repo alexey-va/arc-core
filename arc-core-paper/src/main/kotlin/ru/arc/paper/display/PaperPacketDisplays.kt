@@ -11,10 +11,12 @@ import org.bukkit.block.data.BlockData
 import org.bukkit.entity.Player
 import org.bukkit.entity.LivingEntity
 import org.bukkit.event.EventHandler
+import org.bukkit.event.EventPriority
 import org.bukkit.event.HandlerList
 import org.bukkit.event.Listener
 import org.bukkit.event.player.PlayerChangedWorldEvent
 import org.bukkit.event.player.PlayerQuitEvent
+import org.bukkit.event.player.PlayerTeleportEvent
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.Plugin
 import ru.arc.core.LifecycleTaskScope
@@ -28,8 +30,8 @@ import java.util.concurrent.CompletionException
 import java.util.function.BooleanSupplier
 import java.util.UUID
 
-// The queue checks its aggregate time allowance between these bounded, memory-only chunks.
-private const val PURE_CAPTURE_BATCH_SIZE = 16
+// A slice does at most 16 cheap frame operations or Paper chunk-key lookups.
+private const val CAPTURE_BATCH_SIZE = 16
 
 /**
  * Owns ephemeral Block/Item/TextDisplay visuals for one plugin/module lifecycle.
@@ -37,7 +39,7 @@ private const val PURE_CAPTURE_BATCH_SIZE = 16
  * Construct, mutate handles and close on the server thread after installing core
  * scheduling. The installed PacketEvents 2.12.1 plugin is required. No server
  * entities or chunk tickets are created. Coalesced budgeted sweeps capture immutable frames and
- * current player connections/received chunks; encoding, delta calculation and
+ * current player connections and probe eligible chunk keys on Main. Encoding, delta calculation and
  * writes run on each connection's Netty event loop. Slow connections keep only
  * the latest pending frame. Unchanged frames send no packets.
  *
@@ -81,16 +83,15 @@ class PaperPacketDisplays internal constructor(
 
     /** Contains no Player reference; retained only with this viewer's current connection state. */
     private class CachedVisibility(val scene: CapturedFrames, viewer: PacketDisplayViewer, val epoch: Long,
-                                   val desired: List<PacketDisplayFrame>) {
+                                   val desired: List<PacketDisplayFrame>, val chunks: Map<Long, Boolean>) {
         private val worldId = viewer.worldId
         private val entityId = viewer.entityId
         private val x = viewer.x
         private val y = viewer.y
         private val z = viewer.z
-        private val sentChunks = viewer.sentChunks
         fun matches(scene: CapturedFrames, viewer: PacketDisplayViewer, epoch: Long): Boolean =
             this.scene === scene && this.epoch == epoch && worldId == viewer.worldId && entityId == viewer.entityId &&
-                x == viewer.x && y == viewer.y && z == viewer.z && sentChunks == viewer.sentChunks
+                x == viewer.x && y == viewer.y && z == viewer.z
     }
 
     private data class ViewerState(val connection: PacketDisplayConnection, val worldId: UUID,
@@ -306,7 +307,7 @@ class PaperPacketDisplays internal constructor(
                 }
             }
             display.frame(target, entityTargetId?.let(current.nativeCarriers::get))?.let { frames.add(display to it) }
-            if (++frameBatchSize == PURE_CAPTURE_BATCH_SIZE) { frameBatchSize = 0; yield(Unit) }
+            if (++frameBatchSize == CAPTURE_BATCH_SIZE) { frameBatchSize = 0; yield(Unit) }
         }
         if (frameBatchSize != 0) yield(Unit)
         val captured = CapturedFrames(revision, frames, !attached && !grouped)
@@ -320,10 +321,25 @@ class PaperPacketDisplays internal constructor(
         val scene = current.frames
         val epoch = current.epochs.getValue(viewer.id)
         val previous = viewers[viewer.id]
-        val cached = previous?.visibility?.takeIf {
+        var cached = previous?.visibility?.takeIf {
             scene.reusableVisibility && scene.revision == sceneRevision && it.matches(scene, viewer, epoch)
         }
+        // A stationary viewer can gain or lose a scene chunk without moving. Recheck both
+        // hits and misses, including when a chunk event was not observed by this owner.
+        if (cached != null) {
+            var checked = 0
+            for ((key, sent) in cached.chunks) {
+                if (checked == CAPTURE_BATCH_SIZE) { checked = 0; yield(Unit) }
+                if ((key in viewer.sentChunks) != sent) {
+                    cached = null
+                    yield(Unit) // Rebuilding starts with a fresh budget slice.
+                    break
+                }
+                checked++
+            }
+        }
         val fresh = if (cached == null) arrayListOf<PacketDisplayFrame>() else null
+        val chunks = if (fresh != null && scene.reusableVisibility) hashMapOf<Long, Boolean>() else null
         val desired = cached?.desired ?: requireNotNull(fresh)
         val desiredPassengers = hashMapOf<Int, MutableList<Int>>()
         val nativePassengers = hashMapOf<Int, List<Int>>()
@@ -343,7 +359,7 @@ class PaperPacketDisplays internal constructor(
                 // One carrier can have a private label per viewer. Batch exclusions in memory
                 // and keep the final visibility check for eligible labels across a possible yield.
                 val mounted = targetId != null || entityTargetId != null
-                val excluded = mounted && !display.visibleTo(viewer, frame)
+                val excluded = !display.visibleTo(viewer, frame)
                 var nativeCheck = mounted && !excluded
                 // Carrier visibility and uncached scene predicates retain individual native steps.
                 if (nativeCheck && visibilityBatchSize != 0) { visibilityBatchSize = 0; yield(Unit) }
@@ -363,9 +379,12 @@ class PaperPacketDisplays internal constructor(
                         chunkChecked = true
                         lastChunk = key
                         lastChunkSent = key in viewer.sentChunks
+                        val prior = chunks?.put(key, lastChunkSent)
+                        // Never cache a partial result if the same key changed between slices.
+                        if (prior != null && prior != lastChunkSent) { yield(Unit); return@sequence }
                     }
                 }
-                if (carrierVisible && lastChunkSent && display.visibleTo(viewer, frame)) {
+                if (carrierVisible && lastChunkSent && (!mounted || display.visibleTo(viewer, frame))) {
                     val group = display.audienceGroup
                     val detail = if (group == null) VisualDetail.FULL else {
                         val known = groupVisibility[group]
@@ -385,7 +404,7 @@ class PaperPacketDisplays internal constructor(
                     }
                 }
                 if (nativeCheck) yield(Unit)
-                else if (++visibilityBatchSize == PURE_CAPTURE_BATCH_SIZE) { visibilityBatchSize = 0; yield(Unit) }
+                else if (++visibilityBatchSize == CAPTURE_BATCH_SIZE) { visibilityBatchSize = 0; yield(Unit) }
             }
             if (visibilityBatchSize != 0) yield(Unit)
         }
@@ -407,7 +426,7 @@ class PaperPacketDisplays internal constructor(
             desiredPassengers, nativePassengers, if (desiredPassengers.isEmpty()) liveVehicles else liveVehicles + desiredPassengers.keys)
             .also { admissions.add(it); track(it) }
         val reusable = if (scene.reusableVisibility && scene.revision == sceneRevision)
-            cached ?: CachedVisibility(scene, viewer, epoch, desired) else null
+            cached ?: CachedVisibility(scene, viewer, epoch, desired, checkNotNull(chunks)) else null
         viewers[viewer.id] = ViewerState(connection, viewer.worldId, reusable)
         yield(Unit)
     }.iterator()
@@ -429,6 +448,13 @@ class PaperPacketDisplays internal constructor(
 
     @EventHandler
     fun onWorldChange(event: PlayerChangedWorldEvent) = resetViewer(event.player)
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onTeleport(event: PlayerTeleportEvent) {
+        // Also fence an in-flight same-world capture, without forcing a respawn of unchanged IDs.
+        val id = event.player.uniqueId
+        if (!closed && id in viewerEpochs) viewerEpochs[id] = ++nextViewerEpoch
+    }
 
     @EventHandler
     fun onRespawn(event: PlayerPostRespawnEvent) = resetViewer(event.player)
@@ -535,6 +561,11 @@ internal interface PacketDisplayAudienceSource {
     fun isCurrent(viewer: PacketDisplayViewer): Boolean
 }
 
+/** Main-thread point query only. Never retain the player or its query in a visibility cache. */
+internal fun interface SentChunks {
+    operator fun contains(key: Long): Boolean
+}
+
 internal data class PacketDisplayViewer(
     val player: Player,
     val id: UUID,
@@ -544,7 +575,7 @@ internal data class PacketDisplayViewer(
     val x: Double,
     val y: Double,
     val z: Double,
-    val sentChunks: Set<Long>,
+    val sentChunks: SentChunks,
     val passengerEntityIds: List<Int> = emptyList(),
     val view: PacketDisplayView? = null,
     /** Native player passenger origin is at its current, pose/scale-aware height. */
@@ -580,10 +611,8 @@ internal object BukkitPacketDisplayAudience : PacketDisplayAudienceSource {
                 if (!player.isOnline) return@captureCarrierSteps
                 val eye = player.eyeLocation
                 val direction = eye.direction
-                // Paper's sent-chunk snapshot is one indivisible native getter.
-                accept(carrier.copy(sentChunks = player.sentChunkKeys,
-                    view = PacketDisplayView(eye.x, eye.y, eye.z, direction.x, direction.y, direction.z,
-                        afk?.isAfk(player.uniqueId) == true)))
+                accept(carrier.copy(view = PacketDisplayView(eye.x, eye.y, eye.z, direction.x, direction.y, direction.z,
+                    afk?.isAfk(player.uniqueId) == true)))
             })
         }
     }.iterator()
@@ -591,7 +620,6 @@ internal object BukkitPacketDisplayAudience : PacketDisplayAudienceSource {
     /** Native tracking only: a Citizens carrier has no connection or player chunk loader. */
     internal fun captureCarrierSteps(player: Player, accept: (PacketDisplayViewer) -> Unit): Iterator<Unit> = sequence {
         if (!player.isValid) { yield(Unit); return@sequence }
-        val location = player.location
         val worldId = player.world.uid
         val entityId = player.entityId
         val height = player.height
@@ -600,8 +628,9 @@ internal object BukkitPacketDisplayAudience : PacketDisplayAudienceSource {
         val passengers = arrayListOf<Int>()
         for (passenger in player.passengers) { passengers.add(passenger.entityId); yield(Unit) }
         if (player.isValid && player.world.uid == worldId && player.entityId == entityId) {
+            val location = player.location
             accept(PacketDisplayViewer(player, player.uniqueId, worldId, entityId, tracked,
-                location.x, location.y, location.z, emptySet(), passengers, height = height))
+                location.x, location.y, location.z, player::isChunkSent, passengers, height = height))
         }
         yield(Unit)
     }.iterator()
