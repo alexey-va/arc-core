@@ -7,6 +7,7 @@ import io.papermc.paper.event.packet.PlayerChunkLoadEvent
 import io.papermc.paper.event.packet.PlayerChunkUnloadEvent
 import net.kyori.adventure.text.Component
 import org.bukkit.Location
+import org.bukkit.Chunk
 import org.bukkit.World
 import org.bukkit.block.data.BlockData
 import org.bukkit.entity.Player
@@ -30,6 +31,46 @@ import java.util.logging.LogRecord
 import java.util.logging.Level
 
 class PaperPacketDisplayBudgetTest : FreeSpec({
+    "a chunk lost during the yield before a group predicate cannot spawn a stale display" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.loadPlugin<TestPaperPlugin>()
+            val world = paper.addSimpleWorld("group-yield")
+            val player = paper.addPlayer("Viewer")
+            val scheduler = TestTaskScheduler()
+            val work = BudgetedTaskQueue(LifecycleTaskScope(scheduler), 1, Long.MAX_VALUE)
+            val cleanup = QueueCleanup()
+            val transport = BudgetTransport()
+            val east = Chunk.getChunkKey(1, 0)
+            val sent = mutableSetOf(0L, east)
+            val snapshot = fixedAudience(player, world.uid).capture().single().copy(sentChunks = sent::contains)
+            val audience = object : TestPacketDisplayAudience() {
+                override fun checkThread() = Unit
+                override fun capture() = listOf(snapshot)
+            }
+            val displays = PaperPacketDisplays(plugin, transport, LifecycleTaskScope(TestTaskScheduler()),
+                audience, work, false, cleanup)
+            var calls = 0
+            val group = displays.createAudienceGroup { calls++; true }
+            val plain = displays.spawnText(Location(world, 0.0, 64.0, 0.0), Component.empty())
+            val grouped = displays.spawnText(Location(world, 16.0, 64.0, 0.0), Component.empty()).apply { audienceGroup = group }
+            val interrupted = displays.refresh()
+            scheduler.tick(3) // Audience, frame batch, plain display, then yield before the first group predicate.
+            calls shouldBe 0
+            sent.remove(east) // No event: the point query itself must be current when the group runs.
+            scheduler.tick(10)
+            interrupted.join()
+            transport.frames.single().map { it.entityId } shouldBe listOf(plain.entityId)
+            calls shouldBe 0
+            sent.add(east)
+            val replay = displays.refresh()
+            scheduler.tick(10)
+            replay.join()
+            transport.frames.last().map { it.entityId } shouldBe listOf(plain.entityId, grouped.entityId)
+            calls shouldBe 1
+            val closing = displays.closeAsync(); cleanup.drain(closing); work.close()
+        }
+    }
+
     "same-world teleport and removal fence work already captured for the old position" {
         MockBukkitTestRuntime.open().use { paper ->
             val plugin = paper.loadPlugin<TestPaperPlugin>()

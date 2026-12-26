@@ -389,7 +389,13 @@ class PaperPacketDisplays internal constructor(
                     val detail = if (group == null) VisualDetail.FULL else {
                         val known = groupVisibility[group]
                         if (known != null) known else {
-                            if (visibilityBatchSize != 0) { visibilityBatchSize = 0; yield(Unit) }
+                            if (visibilityBatchSize != 0) {
+                                visibilityBatchSize = 0
+                                yield(Unit)
+                                // The hit above belongs to the previous slice. A miss here only
+                                // excludes this part; other chunks in the group can still be sent.
+                                if (frame.chunkKey !in viewer.sentChunks) { yield(Unit); continue }
+                            }
                             nativeCheck = true
                             group.detail(viewer.player).also { groupVisibility[group] = it }
                         }
