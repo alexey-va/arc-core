@@ -130,6 +130,20 @@ class DialogDecorationTest : FreeSpec({
         paging.ink[1].x + 2 shouldBe (220 - measure(next).single().width) / 2
     }
 
+    "every registered bitmap leaves the same caption column regardless of its opaque edge" {
+        val library = DialogDecoration.library()
+        val points = fonts.getAsJsonObject("arc:dialog_button_icons").getAsJsonObject("normal").keySet()
+        points.isNotEmpty() shouldBe true
+        for (key in points) {
+            val point = key.removePrefix("U+").toInt(16)
+            val caption = requireNotNull(library.iconButtonLabel(Component.text("Меню"), 166, point))
+            val line = measure(caption).single()
+            line.ink.first().point shouldBe point
+            line.ink.single { it.point == 'М'.code }.x + 2 shouldBe 32
+            line.width shouldBe 162
+        }
+    }
+
     "unregistered glyphs and custom faces leave room for the original provider" {
         val library = DialogDecoration.library()
         val label = Component.text("Топоры")
