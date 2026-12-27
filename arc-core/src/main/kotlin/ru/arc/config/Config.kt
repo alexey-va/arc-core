@@ -26,9 +26,11 @@ import ru.arc.util.TextUtils
 import java.io.File
 import java.io.StringReader
 import java.io.StringWriter
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.time.Duration
 import java.util.Optional
 import java.util.IdentityHashMap
@@ -51,11 +53,13 @@ private val configLog = LoggerFactory.getLogger(Config::class.java)
  * the ARCCore-compatible API and will eventually move to extension functions.
  */
 @Suppress("UNCHECKED_CAST")
-open class Config internal constructor(
+open class Config private constructor(
     private val folder: Path,
     private val filePath: String,
     capturedContent: String?,
+    requireMapping: Boolean,
 ) {
+    internal constructor(folder: Path, filePath: String, capturedContent: String?) : this(folder, filePath, capturedContent, false)
     constructor(folder: Path, filePath: String) : this(folder, filePath, null)
 
     val dataFolder: File get() = folder.toFile()
@@ -89,7 +93,7 @@ open class Config internal constructor(
 
     init {
         rootNode = if (capturedContent != null) {
-            parseMapping(capturedContent)
+            parseMapping(capturedContent, requireMapping)
         } else {
             Files.createDirectories(folder)
             copyDefaultConfig(filePath, folder, false)
@@ -908,13 +912,14 @@ open class Config internal constructor(
         }
     }
 
-    private fun parseMapping(content: String): MappingNode {
-        if (content.isBlank()) return createMappingNode(mutableListOf())
+    private fun parseMapping(content: String, requireMapping: Boolean = false): MappingNode {
+        if (!requireMapping && content.isBlank()) return createMappingNode(mutableListOf())
         val parseContent = prepareYamlContentForParsing(content)
         if (parseContent != content) {
             configLog.debug("Sanitized YAML before parse: {} ({} -> {} chars)", filePath, content.length, parseContent.length)
         }
         val node = Compose(loadSettings).composeReader(SnakeYamlEngineStringReader(parseContent)).orElse(null)
+        require(!requireMapping || node is MappingNode) { "Expected a YAML mapping in $filePath" }
         return node as? MappingNode ?: createMappingNode(mutableListOf())
     }
 
@@ -1206,6 +1211,31 @@ open class Config internal constructor(
                     )
             }
             return if (found) total else null
+        }
+
+        /**
+         * Worker-only preparation of a private view of a shared catalog. Read and parse the full
+         * document once, persist missing keys, then let the caller filter its copy in memory.
+         * An unreadable, malformed or non-mapping file must never be treated as an empty catalog.
+         */
+        fun loadWithBundledDefaults(folder: Path, resource: String): Config {
+            val path = folder.resolve(resource)
+            if (Files.notExists(path)) {
+                val bundled = requireNotNull(openBundledResource(resource)) {
+                    "Bundled config resource is missing: $resource"
+                }.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val initial = Config(folder, resource, bundled, requireMapping = true)
+                Files.createDirectories(path.parent)
+                try {
+                    Files.writeString(path, bundled, StandardOpenOption.CREATE_NEW)
+                    return initial
+                } catch (_: FileAlreadyExistsException) {
+                    // The other owner installed its catalog first. Merge into that file instead.
+                }
+            }
+            val config = Config(folder, resource, Files.readString(path), requireMapping = true)
+            config.mergeMissingFromBundled(resource)
+            return config
         }
 
         /**

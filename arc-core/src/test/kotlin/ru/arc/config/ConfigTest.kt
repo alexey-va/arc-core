@@ -1,5 +1,6 @@
 package ru.arc.config
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -8,6 +9,41 @@ import java.nio.file.Files
 
 class ConfigTest : FreeSpec({
     "Config" - {
+        "failed reads must not replace a shared file with one plugin's defaults" {
+            val root = Files.createTempDirectory("arc-core-invalid-merge")
+            val resource = "config/merge-defaults.yml"
+            val target = root.resolve(resource)
+            Files.createDirectories(target.parent)
+            for (invalid in listOf("menus: [unterminated", "- existing\n- operator\n", "existing scalar\n", "", "  \t\n", "# operator\n", "null\n")) {
+                Files.writeString(target, invalid)
+                shouldThrow<Exception> { Config.loadWithBundledDefaults(root, resource) }
+                Files.readString(target) shouldBe invalid
+            }
+        }
+
+        "missing bundled defaults must not leave a placeholder on first installation" {
+            val root = Files.createTempDirectory("arc-core-no-defaults")
+            val resource = "config/missing-catalog.yml"
+            shouldThrow<IllegalArgumentException> { Config.loadWithBundledDefaults(root, resource) }
+            Files.exists(root.resolve(resource)) shouldBe false
+        }
+
+        "a filtered catalog stays private across initial installation and subsequent updates" {
+            val root = Files.createTempDirectory("arc-core-catalog-merge")
+            val resource = "config/merge-defaults.yml"
+            val target = root.resolve(resource)
+            Config.loadWithBundledDefaults(root, resource).exists("feature") shouldBe true
+            Files.writeString(target, "operator: keep\nfeature: {enabled: false}\n")
+            val view = Config.loadWithBundledDefaults(root, resource)
+            view.boolean("feature.enabled", true) shouldBe false
+            view.removeKey("operator")
+            val saved = Files.readString(target)
+            val next = Config.loadWithBundledDefaults(root, resource)
+            next.stringOrNull("operator") shouldBe "keep"
+            next.stringOrNull("new-section.message") shouldBe "Added safely"
+            Files.readString(target) shouldBe saved
+        }
+
         "section lookups preserve key order and scalar presence across reloads" {
             val dir = Files.createTempDirectory("arc-core-section")
             val yaml = dir.resolve("nested.yml")
