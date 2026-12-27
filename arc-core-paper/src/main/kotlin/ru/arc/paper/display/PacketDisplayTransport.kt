@@ -264,7 +264,8 @@ internal class PacketDisplayAttachment internal constructor(
     private var submitted: Map<Int, PacketDisplayFrame> = emptyMap()
     @Volatile private var submittedPassengers: Map<Int, List<Int>> = emptyMap()
     private var inFlightFrames: Map<Int, PacketDisplayFrame>? = null
-    private var cleanupIds: Set<Int> = emptySet()
+    // Guarded by lock. Snapshot before writing to the channel so partial batches retain their exact order.
+    private val cleanupIds = LinkedHashSet<Int>()
     private var failureLogged = false
     private var resumeEntityId: Int? = null
     private val suspended = mutableSetOf<Int>()
@@ -433,7 +434,7 @@ internal class PacketDisplayAttachment internal constructor(
                 }
                 pending = null
                 val previous = submitted
-                val desired = value.frames.mapValues { (_, frame) ->
+                val desired = if (value.snapTargets.isEmpty()) value.frames else value.frames.mapValues { (_, frame) ->
                     val old = previous[frame.entityId]
                     if (generation(frame) in value.snapTargets && old != null &&
                         sameGeneration(old, frame) && frame.metadata.interpolationDuration != 0 &&
@@ -494,7 +495,9 @@ internal class PacketDisplayAttachment internal constructor(
             if (closing.get()) closed.completeExceptionally(CancellationException("Packet display channel closed before cleanup"))
             return null
         }
-        val desiredFrames = batch.desired.filterValues { frame ->
+        val desiredFrames = if (batch.desired.values.all { it.attachmentLease == null && it.attachmentVehicleId == null }) {
+            batch.desired
+        } else batch.desired.filterValues { frame ->
             val vehicle = frame.attachmentVehicleId
             // prepareSubmission sorts each list. Reject incomplete relations before computing
             // removals and handoffs, including when a previously admitted child loses its link.
@@ -505,7 +508,7 @@ internal class PacketDisplayAttachment internal constructor(
             ids.filter { desiredFrames[it]?.attachmentVehicleId == vehicle }
         }.filterValues { it.isNotEmpty() })
         if (!synchronized(lock) { valid }) {
-            synchronized(lock) { cleanupIds = cleanupIds + batch.previous.keys }
+            synchronized(lock) { cleanupIds.addAll(batch.previous.keys) }
             return if (cleanup(channel)) null else work.copy(frames = emptyMap(), desiredPassengers = emptyMap())
         }
 
@@ -523,7 +526,7 @@ internal class PacketDisplayAttachment internal constructor(
                 submittedPassengers = submittedPassengers - vehicleId
             }
         }
-        val destroys = linkedSetOf<Int>().apply { addAll(synchronized(lock) { cleanupIds }) }
+        val destroys = synchronized(lock) { LinkedHashSet(cleanupIds) }
         batch.previous.forEach { (id, old) ->
             val current = desiredFrames[id]
             val reset = work.resetAll || (old.attachmentVehicleId != null && old.attachmentVehicleId in invalidated) ||
@@ -553,7 +556,7 @@ internal class PacketDisplayAttachment internal constructor(
                 wrote = true
             }
             if (destroys.isNotEmpty()) {
-                synchronized(lock) { cleanupIds = cleanupIds + destroys }
+                synchronized(lock) { cleanupIds.addAll(destroys) }
                 if (!backend.tryWrite(channel, listOf(WrapperPlayServerDestroyEntities(*destroys.toIntArray())), true)) {
                     return work
                 }
@@ -631,12 +634,12 @@ internal class PacketDisplayAttachment internal constructor(
                     val carrierLease = current.attachmentLease
                     val registeredChild = carrierLease?.hasChild(id) == true
                     if (carrierLease?.registerChild(id, channel) == false) continue
-                    synchronized(lock) { cleanupIds = cleanupIds + id }
+                    synchronized(lock) { cleanupIds.add(id) }
                     if (!backend.tryWrite(channel, packets, false)) {
                         // A false admission wrote nothing. Keep earlier admitted children,
                         // but do not retain a new child for a spawn that never reached Netty.
                         if (!registeredChild) carrierLease?.forgetChild(id)
-                        synchronized(lock) { cleanupIds = cleanupIds - id }
+                        synchronized(lock) { cleanupIds.remove(id) }
                         resumeEntityId = id
                         // Resets were already applied by the destroy transaction.
                         // Missing IDs in the acknowledged baseline still need spawns.
@@ -666,9 +669,10 @@ internal class PacketDisplayAttachment internal constructor(
         } finally {
             if (wrote) backend.flush(channel)
             synchronized(lock) {
-                submitted = acknowledged.toMap()
+                // This batch owns the map until publication. Subsequent batches copy before editing.
+                submitted = acknowledged
                 submittedView = work.view
-                if (!failed) cleanupIds = emptySet()
+                if (!failed) cleanupIds.clear()
             }
         }
     }
@@ -713,11 +717,11 @@ internal class PacketDisplayAttachment internal constructor(
                 add(metadataPacket(part, metadataFor(part)))
             }
         }
-        synchronized(lock) { cleanupIds = cleanupIds + ids }
+        synchronized(lock) { cleanupIds.addAll(ids) }
         if (!writePassengerSets(channel, mapOf(vehicle to mounted), work.nativePassengerSnapshots,
                 cleanup = false, posePackets = packets)) {
             newChildren.forEach { it.attachmentLease?.forgetChild(it.entityId) }
-            synchronized(lock) { cleanupIds = cleanupIds - ids }
+            synchronized(lock) { cleanupIds.removeAll(ids) }
             return false
         }
         for (part in parts) {
@@ -730,12 +734,12 @@ internal class PacketDisplayAttachment internal constructor(
     private fun cleanup(channel: Any): Boolean {
         val passengerRestores = submittedPassengers.keys.associateWith { emptyList<Int>() }
         if (passengerRestores.isNotEmpty() && !writePassengerSets(channel, passengerRestores, emptyMap(), cleanup = true)) return false
-        val ids = synchronized(lock) { cleanupIds }
+        val ids = synchronized(lock) { cleanupIds.toIntArray() }
         if (ids.isEmpty()) return true
-        if (!backend.tryWrite(channel, listOf(WrapperPlayServerDestroyEntities(*ids.toIntArray())), true)) return false
+        if (!backend.tryWrite(channel, listOf(WrapperPlayServerDestroyEntities(*ids)), true)) return false
         backend.flush(channel)
         synchronized(lock) {
-            cleanupIds = emptySet()
+            cleanupIds.clear()
             submitted = emptyMap()
             submittedPassengers = emptyMap()
             suspended.clear()
@@ -905,7 +909,8 @@ internal class PacketDisplayAttachment internal constructor(
         additionalCleanupIds: Set<Int> = emptySet(),
     ) {
         val failureToLog = synchronized(lock) {
-            cleanupIds = cleanupIds + submitted.keys + additionalCleanupIds
+            cleanupIds.addAll(submitted.keys)
+            cleanupIds.addAll(additionalCleanupIds)
             valid = false
             if (cause == null || failureLogged) null
             else cause.also { failureLogged = true }
@@ -928,8 +933,12 @@ internal class PacketDisplayAttachment internal constructor(
     ) {
         fun merge(next: Pending): Pending {
             val mergedChunks = resetChunks + next.resetChunks
-            val generations = next.frames.values.map(::generation).toSet()
-            val snaps = (snapTargets + next.snapTargets).intersect(generations)
+            val snaps = if (snapTargets.isEmpty() && next.snapTargets.isEmpty()) {
+                emptySet()
+            } else {
+                val generations = next.frames.values.map(::generation).toSet()
+                (snapTargets + next.snapTargets).intersect(generations)
+            }
             return if (resetAll || next.resetAll || mergedChunks.size > MAX_RESET_CHUNKS) {
                 Pending(
                     next.frames, emptySet(), true, snaps, next.desiredPassengers,

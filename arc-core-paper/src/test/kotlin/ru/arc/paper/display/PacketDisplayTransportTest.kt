@@ -448,6 +448,40 @@ class PacketDisplayTransportTest : FreeSpec({
         backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().map { it.entityId } shouldBe listOf(1, 2)
     }
 
+    "coalesced chunk replay and generation replacement retain order across a denied spawn" {
+        val channel = Any()
+        val backend = RecordingPacketBackend()
+        val connection = PacketDisplayAttachment(channel, Logger.getAnonymousLogger(), backend)
+        val first = frame(id = 302)
+        val second = frame(id = 171, x = 17.0)
+        val retained = frame(id = 260, x = 33.0)
+        val initial = listOf(first, second, retained)
+        connection.submit(initial)
+        backend.runAll()
+        backend.clear()
+
+        val replacement = second.copy(uuid = UUID(1, 171))
+        backend.ordinaryTransactions = 1
+        connection.submit(initial, resetChunks = setOf(first.chunkKey))
+        connection.submit(listOf(first, replacement, retained))
+        backend.tasks.removeFirst().invoke()
+        (backend.writes.first() as WrapperPlayServerDestroyEntities).entityIds.toList() shouldBe listOf(302, 171)
+        backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().single().uuid.get() shouldBe first.uuid
+        backend.tasks.size shouldBe 1
+
+        backend.ordinaryTransactions = 1
+        backend.runAll()
+        backend.writes.filterIsInstance<WrapperPlayServerDestroyEntities>().size shouldBe 1
+        backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().map { it.uuid.get() } shouldBe
+            listOf(first.uuid, replacement.uuid)
+        backend.writes.filterIsInstance<WrapperPlayServerEntityMetadata>().map { it.entityId } shouldBe listOf(302, 171)
+        backend.clear()
+        connection.submit(emptyList())
+        backend.runAll()
+        (backend.writes.single() as WrapperPlayServerDestroyEntities).entityIds.toList() shouldBe listOf(260, 302, 171)
+        java.lang.ref.Reference.reachabilityFence(channel)
+    }
+
     "deferred animation rotates admission so later entities can progress" {
         val backend = RecordingPacketBackend()
         val channel = Any()
@@ -1213,6 +1247,51 @@ class PacketDisplayTransportTest : FreeSpec({
         destroy.entityIds.toList() shouldBe listOf(display.entityId)
         backend.flushes shouldBe 1
         logs.records.map { it.level } shouldBe listOf(Level.WARNING)
+    }
+
+    "a third spawn failing mid-write retires its ID and both predecessors but no later ID" {
+        val channel = Any()
+        val backend = RecordingPacketBackend(failOnWrite = 6)
+        val connection = PacketDisplayAttachment(channel, CapturedLogs().logger, backend)
+        connection.submit(listOf(302, 171, 260, 440).map { frame(id = it) })
+        backend.runAll()
+        backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().map { it.entityId } shouldBe listOf(302, 171, 260)
+        backend.writes.filterIsInstance<WrapperPlayServerEntityMetadata>().map { it.entityId } shouldBe listOf(302, 171)
+        connection.isUsableFor(channel) shouldBe false
+
+        backend.failOnWrite = null
+        backend.clear()
+        val closed = connection.closeAsync()
+        backend.runAll()
+        (backend.writes.single() as WrapperPlayServerDestroyEntities).entityIds.toList() shouldBe listOf(302, 171, 260)
+        closed.isDone shouldBe true
+        closed.isCompletedExceptionally shouldBe false
+        connection.isDrained shouldBe true
+        java.lang.ref.Reference.reachabilityFence(channel)
+    }
+
+    "a failed flush after quota rejection cleans only the admitted prefix" {
+        val channel = Any()
+        val backend = RecordingPacketBackend().apply {
+            ordinaryTransactions = 3
+            failOnFlush = 1
+        }
+        val connection = PacketDisplayAttachment(channel, CapturedLogs().logger, backend)
+        connection.submit(listOf(302, 171, 260, 440, 550).map { frame(id = it) })
+        backend.tasks.removeFirst().invoke()
+        backend.writes.filterIsInstance<WrapperPlayServerSpawnEntity>().map { it.entityId } shouldBe listOf(302, 171, 260)
+        backend.flushes shouldBe 1
+        connection.isUsableFor(channel) shouldBe false
+        backend.tasks.size shouldBe 0
+
+        backend.failOnFlush = null
+        backend.clear()
+        connection.submit(emptyList())
+        backend.runAll()
+        (backend.writes.single() as WrapperPlayServerDestroyEntities).entityIds.toList() shouldBe listOf(302, 171, 260)
+        backend.flushes shouldBe 1
+        connection.isDrained shouldBe true
+        java.lang.ref.Reference.reachabilityFence(channel)
     }
 
     "a queued batch on a closed channel invalidates quietly and a replacement replays the scene" {
