@@ -8,6 +8,33 @@ import java.nio.file.Files
 
 class ConfigTest : FreeSpec({
     "Config" - {
+        "section lookups preserve key order and scalar presence across reloads" {
+            val dir = Files.createTempDirectory("arc-core-section")
+            val yaml = dir.resolve("nested.yml")
+            Files.writeString(yaml, """
+                menus:
+                  second: {rows: [1, 2]}
+                  first: {}
+                  42: []
+                  blank:
+                  disabled: false
+            """.trimIndent())
+            val config = ConfigManager.of(dir, "nested.yml")
+            val keys = config.keys("menus")
+            keys.toList() shouldBe listOf("second", "first", "42", "blank", "disabled")
+            config.keys("menus.second").toList() shouldBe listOf("rows")
+            config.keys("menus.second.rows") shouldBe emptySet()
+            keys.forEach { config.exists("menus.$it") shouldBe true }
+            config.exists("menus.second.rows") shouldBe true
+            config.exists("menus.disabled.child") shouldBe false
+            config.exists("menus.missing") shouldBe false
+            Files.writeString(yaml, "menus: {third: 3}")
+            config.load()
+            config.keys("menus") shouldBe setOf("third")
+            config.exists("menus.second") shouldBe false
+            keys.first() shouldBe "second"
+        }
+
         "should read int and string from yaml" {
             val dir = Files.createTempDirectory("arc-core-config")
             val yaml = dir.resolve("test.yml")

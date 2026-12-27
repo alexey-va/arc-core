@@ -41,7 +41,8 @@ internal class PaperCloudStorageService(
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     fun onClick(event: InventoryClickEvent) {
-        val holder = event.view.topInventory.holder as? PaperCloudStorageSession ?: return
+        // This listener sees ordinary block inventories too. Identity needs no snapshot of their contents.
+        val holder = event.view.topInventory.getHolder(false) as? PaperCloudStorageSession ?: return
         if (!holder.isOpen || holder.player.uniqueId != event.whoClicked.uniqueId) {
             event.isCancelled = true
             return
@@ -60,7 +61,7 @@ internal class PaperCloudStorageService(
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
     fun onDrag(event: InventoryDragEvent) {
-        val holder = event.view.topInventory.holder as? PaperCloudStorageSession ?: return
+        val holder = event.view.topInventory.getHolder(false) as? PaperCloudStorageSession ?: return
         if (!holder.isOpen || holder.player.uniqueId != event.whoClicked.uniqueId) {
             event.isCancelled = true
             return

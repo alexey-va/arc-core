@@ -2,6 +2,9 @@ package ru.arc.paper.menu
 
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.shouldBe
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import net.kyori.adventure.text.Component
 import org.bukkit.Material
 import org.bukkit.event.inventory.ClickType
@@ -22,6 +25,24 @@ class PaperCloudStorageTest : FreeSpec({
 
     beforeEach { paper = MockBukkitTestRuntime.open() }
     afterEach { paper.close() }
+
+    "clicks and drags in unrelated containers do not snapshot the block inventory" {
+        val plugin = paper.createSimplePlugin("CloudForeign")
+        val service = PaperCloudStorageService(plugin, repository(), BukkitTaskScheduler(plugin))
+        val top = mockk<org.bukkit.inventory.Inventory>()
+        every { top.holder } returns null
+        every { top.getHolder(false) } returns null
+        val click = mockk<InventoryClickEvent>()
+        val drag = mockk<InventoryDragEvent>()
+        every { click.view.topInventory } returns top
+        every { drag.view.topInventory } returns top
+        service.use {
+            it.onClick(click)
+            it.onDrag(drag)
+        }
+        verify(exactly = 0) { top.holder }
+        verify(exactly = 0) { top.getHolder(true) }
+    }
 
     "cursor takes all and half, then bottom placement remains native" {
         val plugin = paper.createSimplePlugin("CloudCursor")

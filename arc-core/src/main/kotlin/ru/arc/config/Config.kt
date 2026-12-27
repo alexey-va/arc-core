@@ -446,15 +446,20 @@ open class Config internal constructor(
         return value as? Map<String, T> ?: default
     }
 
-    fun keys(path: String): Set<String> {
-        val value = getValue(path) ?: return emptySet()
-        return when (value) {
-            is Map<*, *> -> value.keys.mapNotNull { it?.toString() }.toSet()
-            else -> emptySet()
+    fun keys(path: String): Set<String> =
+        nodeLock.read {
+            val section = findNode(path) as? MappingNode ?: return@read emptySet()
+            section.value.mapNotNullTo(linkedSetOf()) { (it.keyNode as? ScalarNode)?.value }
         }
-    }
 
-    fun exists(path: String): Boolean = getValue(path) != null
+    fun exists(path: String): Boolean =
+        nodeLock.read {
+            when (val node = findNode(path)) {
+                is MappingNode, is SequenceNode -> true
+                is ScalarNode -> parseScalarValue(node) != null
+                else -> false
+            }
+        }
 
     fun section(prefix: String) = ConfigSection(this, prefix)
 
@@ -913,19 +918,21 @@ open class Config internal constructor(
         return node as? MappingNode ?: createMappingNode(mutableListOf())
     }
 
+    // Keep the node under nodeLock. Shallow queries must not materialize the whole subtree.
+    private fun findNode(keyPath: String): Node? {
+        var current: Node = rootNode
+        for (part in keyPath.split(".")) {
+            current = (current as? MappingNode)
+                ?.value
+                ?.find { (it.keyNode as? ScalarNode)?.value == part }
+                ?.valueNode ?: return null
+        }
+        return current
+    }
+
     private fun getValue(keyPath: String): Any? =
         nodeLock.read {
-            val parts = keyPath.split(".")
-            var current: Node? = rootNode
-            for (part in parts) {
-                current =
-                    (current as? MappingNode)
-                        ?.value
-                        ?.find { (it.keyNode as? ScalarNode)?.value == part }
-                        ?.valueNode
-                if (current == null) return@read null
-            }
-            when (val node = current) {
+            when (val node = findNode(keyPath)) {
                 is ScalarNode -> parseScalarValue(node)
                 is MappingNode -> convertNodeToMap(node)
                 is SequenceNode -> convertNodeToList(node)
