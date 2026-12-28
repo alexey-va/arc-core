@@ -260,6 +260,72 @@ class ConfigTest : FreeSpec({
             reloaded.string("new-section.message") shouldBe "Added safely"
         }
 
+        "merging defaults keeps commented flow mappings in a block list readable" {
+            val dir = Files.createTempDirectory("arc-core-config-flow-comments")
+            val file = dir.resolve("module.yml")
+            Files.writeString(
+                file,
+                """
+                display:
+                  props:
+                    # First group
+                    - {item: 'demo:lamp', x: 1.5}
+                    - {item: 'demo:lamp', x: 2.5}
+                    # Second group
+                    - {item: 'demo:bell', x: 3.5}
+                """.trimIndent(),
+            )
+            val config = Config(dir, "module.yml")
+            val props = config.list<Map<String, Any>>("display.props")
+            props.size shouldBe 3
+
+            config.mergeMissingFromBundled("config/merge-defaults.yml") shouldBe true
+
+            val saved = Files.readString(file)
+            val reloaded = Config(dir, "module.yml", saved)
+            reloaded.list<Map<String, Any>>("display.props") shouldBe props
+            reloaded.stringOrNull("new-section.message") shouldBe "Added safely"
+            saved shouldContain "# First group"
+            saved shouldContain "# Second group"
+            reloaded.mergeMissingFromBundled("config/merge-defaults.yml") shouldBe false
+            Files.readString(file) shouldBe saved
+        }
+
+        "saving nested flow collections preserves empty values, existing notes and ordinary list items" {
+            val dir = Files.createTempDirectory("arc-core-config-flow-save")
+            val file = dir.resolve("module.yml")
+            Files.writeString(
+                file,
+                """
+                layout:
+                  items:
+                    # Empty mapping
+                    - {} # Operator note
+
+                    # Empty sequence
+                    - []
+                    # Pair
+                    - [1, 2]
+                    - {ordinary: true}
+                    # Block mapping
+                    - key: value
+                """.trimIndent(),
+            )
+            var config = Config(dir, "module.yml")
+            val expected = config.map
+            config.list<Any>("layout.items").size shouldBe 5
+            repeat(2) {
+                config.saveStrict()
+                val saved = Files.readString(file)
+                config = Config(dir, "module.yml", saved)
+                config.map shouldBe expected
+                for (note in listOf("Empty mapping", "Operator note", "Empty sequence", "Pair", "Block mapping")) {
+                    saved shouldContain "# $note"
+                }
+                saved shouldContain "- {ordinary: true}"
+            }
+        }
+
         "should preserve paired MiniMessage hex tags while merging bundled defaults" {
             val dir = Files.createTempDirectory("arc-core-config-merge-minimessage")
             val yaml = dir.resolve("module.yml")

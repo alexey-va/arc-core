@@ -15,6 +15,7 @@ import org.snakeyaml.engine.v2.common.FlowStyle
 import org.snakeyaml.engine.v2.common.ScalarStyle
 import org.snakeyaml.engine.v2.emitter.Emitter
 import org.snakeyaml.engine.v2.exceptions.Mark
+import org.snakeyaml.engine.v2.nodes.CollectionNode
 import org.snakeyaml.engine.v2.nodes.MappingNode
 import org.snakeyaml.engine.v2.nodes.Node
 import org.snakeyaml.engine.v2.nodes.NodeTuple
@@ -1011,7 +1012,21 @@ open class Config private constructor(
             node is MappingNode && copy is MappingNode -> node.value.forEach {
                 copy.value.add(NodeTuple(copyNode(it.keyNode, copies), copyNode(it.valueNode, copies)))
             }
-            node is SequenceNode && copy is SequenceNode -> node.value.forEach { copy.value.add(copyNode(it, copies)) }
+            node is SequenceNode && copy is SequenceNode -> node.value.forEach {
+                val item = copyNode(it, copies)
+                if (node.flowStyle == FlowStyle.BLOCK && item is CollectionNode<*> && item.flowStyle == FlowStyle.FLOW) {
+                    // Engine 3.0.1 writes "- # note" followed by an unindented {...} or [...].
+                    // Keep the notes on the same item. Blank separator lines cannot be inline comments.
+                    val notes = item.blockComments.orEmpty()
+                    if (notes.isNotEmpty()) {
+                        item.inLineComments = item.inLineComments.orEmpty() + notes
+                            .filter { line -> line.commentType == CommentType.BLOCK }
+                            .map { line -> CommentLine(line.startMark, line.endMark, line.value, CommentType.IN_LINE) }
+                        item.blockComments = null
+                    }
+                }
+                copy.value.add(item)
+            }
         }
         copy.anchor = node.anchor
         copy.isRecursive = node.isRecursive
