@@ -20481,7 +20481,8 @@
         "U+10A01E": 17.0,
         "U+10A01F": 17.0,
         "U+10A021": 17.0,
-        "U+10A022": 17.0
+        "U+10A022": 17.0,
+        "U+10A023": 17.0
       },
       "bold": {
         "U+E18B": 18.0,
@@ -20543,7 +20544,8 @@
         "U+10A01E": 18.0,
         "U+10A01F": 18.0,
         "U+10A021": 18.0,
-        "U+10A022": 18.0
+        "U+10A022": 18.0,
+        "U+10A023": 18.0
       },
       "providers": [
         "bitmap",
@@ -20604,9 +20606,11 @@
         "bitmap",
         "bitmap",
         "bitmap",
+        "bitmap",
+        "bitmap",
         "bitmap"
       ],
-      "glyph_count": 60,
+      "glyph_count": 61,
       "skipped_providers": []
     }
   },
@@ -21130,7 +21134,7 @@
     "arc:dialog_button_icons": {
       "source": "ruscrafting-ops/classic/plugins/ItemsAdder/contents/arc/resourcepack/arc",
       "resource_sha256": {
-        "assets/arc/font/dialog_button_icons.json": "b6c67252e118464f351b21a8ab0f417534a438c8d24722660c69b78463309b55",
+        "assets/arc/font/dialog_button_icons.json": "e6d1c0f6a67c05fc2d2436b0eb4dd75faf2e40c0ee1d1d5bb78c9cf514d69e5c",
         "assets/arc/textures/font/dialog_buttons/u10a011.png": "ee000e81266c2eafd5b7404686f105845ef8f38d6d904e83d456f0189169e2bf",
         "assets/arc/textures/font/dialog_buttons/u10a003.png": "2751de8a3c42a4638adccbbfb78937e72796a44e913c04ef4c52c764e471977c",
         "assets/arc/textures/font/dialog_buttons/u10a012.png": "fab8ca2faf1970d59776b13c574874e801222f19fa20bd9089f15b6c96c7e2c8",
@@ -21177,7 +21181,7 @@
         "assets/arc/textures/glyphs/lore/enchant_fire.png": "e2695a32968624057185ab68b9c656a1955a23934c2ba23c4c65b45999f50a16",
         "assets/arc/textures/glyphs/lore/enchant_movement.png": "1af66dfcf44a2e4c3f1481f65c782c0badc2b578d12fe3e6e3b9b7383e087e3d",
         "assets/arc/textures/glyphs/lore/enchant_sustain.png": "1136779e7b04e0a3cab26abb04d0c2ca5635d9b77512299d7e4a74ef30885005",
-        "assets/arc/textures/glyphs/lore/enchant_gathering.png": "83be90f7e90375594d21b8eb3de17aae92d43ef339ab20417343152004b00de5",
+        "assets/arc/textures/glyphs/lore/enchant_gathering.png": "b01d8ef510bba3250492f7d73c878da3e5ed59b503f8488effe3bac5b32ab2d6",
         "assets/arc/textures/glyphs/builder_mark.png": "46ab13cd44e7050d19c39d8998e5666e3351d5460078c26228996cf2c1d86e77",
         "assets/arc/textures/glyphs/event_hourglass.png": "2394ed9d500024d2e5296b1f80616c0256f536f8ec8d9da8cd55452333eb732d",
         "assets/arc/textures/font/dialog_panels/field-icons-v03.png": "72f64321bad1c0dcd83fd8cfab2b30b777e032eb06477a07aadb68d505bffbe9",
@@ -21189,7 +21193,9 @@
         "assets/arc/textures/font/dialog_buttons/u10a01e.png": "a984737a32edf1d19abe27ff11f6890a4987d7938299881797529b83408020fc",
         "assets/arc/textures/font/dialog_buttons/u10a019.png": "15ccc2501cb869e07ecb502c9cd5ffc4ec24b2b224cbbf6f5fae81880a206082",
         "assets/arc/textures/font/dialog_buttons/u10a016.png": "f69490ce2ccc66fc3fbf588635c882c893c367b8959f6ea88d5bbf02b3c50ce7",
-        "assets/arc/textures/font/dialog_buttons/u10a022.png": "049596c65d2bf408fbf9c2a4bca7fe2847a77f4fef7415de2868068ab453e9e3"
+        "assets/arc/textures/font/dialog_buttons/u10a022.png": "049596c65d2bf408fbf9c2a4bca7fe2847a77f4fef7415de2868068ab453e9e3",
+        "assets/arc/textures/font/dialog_buttons/u10a010.png": "d752f4db5d4d6263ac3f58912bd2bd3f830d49a5659842181170091aafc27b3b",
+        "assets/arc/textures/font/dialog_buttons/u10a023.png": "f75dce915412ad5605a991e846d1e9672dcd537459fcc3a6825be8a03d265ed5"
       }
     }
   }
