@@ -30,6 +30,7 @@ enum class ProductFeature(
     val label: String,
     val path: ProductPath = ProductPath.NONE,
     val activity: ProductActivity = ProductActivity.DISCOVERY,
+    private val retired: Boolean = false,
 ) {
     MAIN_MENU("main_menu"),
     HELP("help"),
@@ -40,7 +41,8 @@ enum class ProductFeature(
     MOUNTS("mounts", ProductPath.EXPLORER, ProductActivity.EXPLORATION),
     TREASURE("treasure", ProductPath.EXPLORER, ProductActivity.EXPLORATION),
     JOBS("jobs", ProductPath.ENGINEER, ProductActivity.ECONOMY),
-    SLIMEFUN("slimefun", ProductPath.ENGINEER, ProductActivity.CRAFTING),
+    @Deprecated("Retained for v1 signals and stored history only", level = DeprecationLevel.HIDDEN)
+    SLIMEFUN("slimefun", ProductPath.ENGINEER, ProductActivity.CRAFTING, retired = true),
     SHOP("shop", ProductPath.ENGINEER, ProductActivity.ECONOMY),
     MARKET("market", ProductPath.ENGINEER, ProductActivity.ECONOMY),
     CONTRACTS("contracts", ProductPath.ENGINEER, ProductActivity.PROGRESSION),
@@ -54,6 +56,11 @@ enum class ProductFeature(
 
     val countsAsSystem: Boolean
         get() = this != MAIN_MENU && this != HELP
+
+    companion object {
+        /** Use for new signals and meters. Wire decoding and persisted history require all [entries]. */
+        val activeEntries: List<ProductFeature> = entries.filterNot { it.retired }
+    }
 }
 
 enum class ProductOutcome(
@@ -262,7 +269,6 @@ object ProductCommandClassifier {
             aliases(ProductFeature.MOUNTS, names = arrayOf("mount", "mounts"))
             aliases(ProductFeature.TREASURE, names = arrayOf("treasure", "treasures"))
             aliases(ProductFeature.JOBS, names = arrayOf("job", "jobs"))
-            aliases(ProductFeature.SLIMEFUN, names = arrayOf("sf", "slimefun"))
             aliases(ProductFeature.SHOP, names = arrayOf("shop", "eshop", "serverstore"))
             aliases(ProductFeature.MARKET, names = arrayOf("ah", "auction", "auctionhouse", "market"))
             aliases(ProductFeature.CONTRACTS, names = arrayOf("contract", "contracts"))
@@ -290,6 +296,7 @@ object ProductCommandClassifier {
         event: ProductEventKind = ProductEventKind.FEATURE_INTEREST,
         vararg names: String,
     ) {
+        check(feature in ProductFeature.activeEntries) { "Cannot register commands for a retired feature" }
         names.forEach { put(it, ProductCommandInterest(feature, event)) }
     }
 

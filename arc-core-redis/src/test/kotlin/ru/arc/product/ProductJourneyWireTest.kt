@@ -13,6 +13,45 @@ class ProductJourneyWireTest :
             ProductCommandClassifier.classify("rtp secret-player")?.feature shouldBe ProductFeature.RTP
         }
 
+        "retired command roots produce no feature interest while adjacent features remain active" {
+            val retired = ProductFeature.entries.single { it !in ProductFeature.activeEntries }
+            ProductCommandClassifier.classify(retired.label).shouldBeNull()
+            ProductCommandClassifier.classify("/SF help").shouldBeNull()
+            ProductCommandClassifier.classify("/jobs")?.feature shouldBe ProductFeature.JOBS
+            ProductCommandClassifier.classify("/shop")?.feature shouldBe ProductFeature.SHOP
+        }
+
+        "v1 feature interest and mixed session history round-trip through the full vocabulary" {
+            val retired = ProductFeature.entries.single { it !in ProductFeature.activeEntries }
+            val gson = Gson()
+            val now = 1_800_000_000_000L
+            val interest =
+                ProductSignal(
+                    eventId = ProductPseudonym.eventId(),
+                    source = "proxy",
+                    player = ProductPseudonym.of("player"),
+                    occurredAt = now,
+                    kind = ProductEventKind.FEATURE_INTEREST,
+                    path = retired.path,
+                    feature = retired,
+                    activity = retired.activity,
+                )
+            val session =
+                interest.copy(
+                    kind = ProductEventKind.SESSION_END,
+                    feature = null,
+                    exit = ProductExitContext(feature = retired, stage = ProductExitStage.ENGAGED),
+                    systems = setOf(retired.label, ProductFeature.SHOP.label),
+                )
+            for (event in listOf(interest, session)) {
+                val payload = ProductWireCodec.encode(event, gson)
+                val restored = requireNotNull(ProductWireCodec.decode(payload, "proxy", now, 35, gson))
+                restored shouldBe event
+                ProductWireCodec.encode(restored, gson) shouldBe payload
+                ProductWireCodec.decode(payload.replace(retired.label, "invented"), "proxy", now, 35, gson).shouldBeNull()
+            }
+        }
+
         "round-trips the shared backend and connection vocabulary" {
             val now = 1_800_000_000_000L
             val signal =
