@@ -147,6 +147,13 @@ class PaperPacketDisplays internal constructor(
         return PacketTextDisplay(this, nextEntityId(location), location, text).also { handles[it.entityId] = it; sceneChanged() }
     }
 
+    /** Groups a small unmounted mechanism, such as a tool and its grip, for atomic pose delivery. */
+    fun createPoseGroup(): PacketDisplayPoseGroup {
+        checkThread()
+        check(!closed) { "Packet display owner is closed" }
+        return PacketDisplayPoseGroup(this)
+    }
+
     /** Creates a scene gate; configure it before the first frame and close it with the scene. */
     fun createAudienceGroup(predicate: (Player) -> Boolean): PacketDisplayAudienceGroup {
         checkThread()
@@ -278,7 +285,24 @@ class PaperPacketDisplays internal constructor(
         var attached = false
         var grouped = false
         var frameBatchSize = 0
+        var capturedPoses: MutableSet<PacketDisplayPoseGroup>? = null
         for (display in handles.values) {
+            val pose = display.poseGroup
+            if (pose != null) {
+                val seen = capturedPoses ?: hashSetOf<PacketDisplayPoseGroup>().also { capturedPoses = it }
+                if (seen.add(pose)) {
+                    // Complete the small pose on Main without crossing a scheduler yield. Membership
+                    // changes fence the sweep via visibilityRevision, as do removals and privacy edits.
+                    if (frameBatchSize + pose.members.size > CAPTURE_BATCH_SIZE) { frameBatchSize = 0; yield(Unit) }
+                    for (member in pose.members) {
+                        grouped = grouped || member.audienceGroup != null
+                        member.frame()?.let { frames.add(member to it) }
+                        frameBatchSize++
+                    }
+                } else frameBatchSize++ // Even skipped handles consume the iteration budget.
+                if (frameBatchSize >= CAPTURE_BATCH_SIZE) { frameBatchSize = 0; yield(Unit) }
+                continue
+            }
             attached = attached || display.isAttached
             grouped = grouped || display.audienceGroup != null
             val targetId = display.attachmentTargetId

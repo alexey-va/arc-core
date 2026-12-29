@@ -5,6 +5,7 @@ import com.github.retrooper.packetevents.PacketEventsAPI
 import com.github.retrooper.packetevents.manager.server.ServerVersion
 import com.github.retrooper.packetevents.manager.server.ServerManager
 import com.github.retrooper.packetevents.wrapper.PacketWrapper
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBundle
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDestroyEntities
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityMetadata
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityTeleport
@@ -25,6 +26,78 @@ class PacketDisplayTransportTest : FreeSpec({
     val previousApi = PacketEvents.getAPI()
     beforeSpec { PacketEvents.setAPI(TestPacketEventsApi()) }
     afterSpec { PacketEvents.setAPI(previousApi) }
+
+    "one pose survives a split between a persistent hand and a temporary tool" {
+        val backend = RecordingPacketBackend()
+        val channel = Any()
+        val connection = PacketDisplayAttachment(channel, Logger.getAnonymousLogger(), backend)
+        val grip = DisplayPoseKey()
+        fun hand(x: Double) = frame(17, x).copy(poseKey = grip)
+        fun tool(x: Double) = frame(987, x, itemContent(TestItem.DIAMOND)).copy(poseKey = grip)
+        connection.submit(listOf(hand(0.0), frame(22)))
+        backend.runAll()
+        backend.clear()
+        backend.ordinaryTransactions = 1
+        connection.submit(listOf(hand(.25), frame(22), tool(.25)))
+        backend.tasks.removeFirst().invoke()
+        backend.writes.map { it.javaClass.simpleName.removePrefix("WrapperPlayServer") } shouldBe
+            listOf("Bundle", "EntityTeleport", "SpawnEntity", "EntityMetadata", "Bundle")
+        backend.tasks.isEmpty() shouldBe true
+        backend.clear()
+        connection.submit(listOf(hand(.5), frame(22), tool(.5)))
+        backend.tasks.removeFirst().invoke()
+        backend.writes.size shouldBe 0
+        backend.tasks.size shouldBe 1
+        connection.submit(listOf(hand(.75), frame(22), tool(.75)))
+        backend.ordinaryTransactions = 1
+        backend.runAll()
+        backend.writes.filterIsInstance<WrapperPlayServerBundle>().size shouldBe 2
+        backend.writes.filterIsInstance<WrapperPlayServerEntityTeleport>()
+            .map { it.entityId to it.position.x } shouldBe listOf(17 to .75, 987 to .75)
+        backend.clear()
+        // Privacy removal is immediate, even with no ordinary allowance and a pending gesture.
+        connection.submit(listOf(hand(.75), frame(22)))
+        backend.runAll()
+        backend.writes.filterIsInstance<WrapperPlayServerDestroyEntities>().single().entityIds.toList() shouldBe listOf(987)
+        backend.writes.size shouldBe 1
+        java.lang.ref.Reference.reachabilityFence(channel)
+    }
+
+    "detaching into a pose preserves the link under pressure and releases it with the moving hand" {
+        SharedDisplayPassengers().use { service ->
+            val channel = Any()
+            val state = PacketDisplayPassengerState(service.open(channel))
+            PacketDisplayPassengerState(service.open(channel)).setMounted(77, listOf(200))
+            val backend = RecordingPacketBackend()
+            val connection = PacketDisplayAttachment(channel, Logger.getAnonymousLogger(), backend, state)
+            val grip = DisplayPoseKey()
+            val hand = frame(17).copy(poseKey = grip)
+            val tool = frame(987).copy(attachmentVehicleId = 77)
+            val riders = mapOf(77 to listOf(11))
+            connection.submit(listOf(hand, tool), desiredPassengers = mapOf(77 to listOf(987)), nativePassengerSnapshots = riders)
+            backend.runAll()
+            backend.clear()
+            backend.ordinaryTransactions = 0
+            // The final handle left the NPC. It is absent from this owner's capture, still live on the client.
+            fun move(x: Double) = connection.submit(listOf(hand.copy(x = x),
+                tool.copy(x = x, poseKey = grip, attachmentVehicleId = null)), liveVehicleIds = setOf(42))
+            move(1.0)
+            backend.tasks.removeFirst().invoke()
+            backend.writes shouldBe emptyList()
+            state.observeNative(77, intArrayOf(11)).toList() shouldBe listOf(11, 987, 200)
+            move(2.0)
+            backend.ordinaryTransactions = 1
+            backend.tasks.removeFirst().invoke()
+            backend.writes.map { it.javaClass.simpleName.removePrefix("WrapperPlayServer") } shouldBe
+                listOf("Bundle", "SetPassengers", "EntityTeleport", "EntityTeleport", "Bundle")
+            backend.writes.filterIsInstance<WrapperPlayServerEntityTeleport>()
+                .map { it.entityId to it.position.x } shouldBe listOf(17 to 2.0, 987 to 2.0)
+            backend.writes.filterIsInstance<WrapperPlayServerSetPassengers>().single().passengers.toList() shouldBe listOf(11, 200)
+            state.observeNative(77, intArrayOf(11)).toList() shouldBe listOf(11, 200)
+            backend.tasks.isEmpty() shouldBe true
+            java.lang.ref.Reference.reachabilityFence(channel)
+        }
+    }
 
     "detail retains one ID, samples acknowledged poses, updates content and resumes immediately" {
         val backend = RecordingPacketBackend()

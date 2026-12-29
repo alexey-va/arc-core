@@ -4,7 +4,9 @@ import com.github.retrooper.packetevents.PacketEvents
 import com.github.retrooper.packetevents.netty.buffer.ByteBufHelper
 import com.github.retrooper.packetevents.util.PacketTransformationUtil
 import com.github.retrooper.packetevents.wrapper.PacketWrapper
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBundle
 import io.netty.channel.Channel
+import io.netty.channel.ChannelFutureListener
 import org.bukkit.Bukkit
 import org.bukkit.plugin.Plugin
 import ru.arc.paper.api.ArcVisualPacketBudget
@@ -37,11 +39,18 @@ class PaperVisualPackets internal constructor(
         val netty = channel as Channel
         check(netty.eventLoop().inEventLoop()) { "Visual packets must be encoded on the connection event loop" }
         if (!netty.isWritable) return budget.acquire(source, channel, 0, packets.size, cleanup, false)
+        val bundled = packets.firstOrNull() is WrapperPlayServerBundle
+        require(!bundled || (packets.size > 2 && packets.last() is WrapperPlayServerBundle)) {
+            "A visual bundle needs a payload and a closing delimiter"
+        }
         val buffers = ArrayDeque<Any>(packets.size)
         try {
             // Match PacketEvents 2.12.1's transformWrappers path, retaining failed
             // encodings here so a rejected/failed transaction releases every buffer.
-            packets.forEach { packet ->
+            packets.forEachIndexed { index, packet ->
+                require(packet !is WrapperPlayServerBundle || (bundled && (index == 0 || index == packets.lastIndex))) {
+                    "Bundle delimiters may only enclose an entire visual transaction"
+                }
                 PacketTransformationUtil.transform(packet).forEach { transformed ->
                     synchronized(transformed.bufferLock) {
                         try {
@@ -60,17 +69,37 @@ class PaperVisualPackets internal constructor(
             val admission = budget.acquire(source, channel, bytes, buffers.size, cleanup, netty.isWritable)
             if (admission != VisualPacketAdmission.ALLOWED) return admission
             val protocol = PacketEvents.getAPI().protocolManager
-            while (buffers.isNotEmpty()) {
-                val buffer = buffers.removeFirst()
-                val size = ByteBufHelper.readableBytes(buffer)
-                // PacketEvents takes ownership when writePacket is called, including
-                // failed futures. Do not release an already transferred buffer twice.
-                protocol.writePacket(channel, buffer)
-                budget.recordSent(source, size, 1, cleanup)
+            if (bundled) delimiter(netty, buffers.removeFirst(), cleanup)
+            val end = if (bundled) buffers.removeLast() else null
+            try {
+                while (buffers.isNotEmpty()) {
+                    val buffer = buffers.removeFirst()
+                    val size = ByteBufHelper.readableBytes(buffer)
+                    // PacketEvents takes ownership on write, including failed futures.
+                    protocol.writePacket(channel, buffer)
+                    budget.recordSent(source, size, 1, cleanup)
+                }
+            } finally {
+                // A failed payload must not leave the client collecting unrelated traffic.
+                if (end != null) delimiter(netty, end, cleanup)
             }
             return VisualPacketAdmission.ALLOWED
         } finally {
             buffers.forEach(ByteBufHelper::release)
+        }
+    }
+
+    /** Same outbound pipeline as PacketEvents, but retain the delimiter future. If either
+     * marker is lost there is no safe way to infer the client's bundle state. Never block. */
+    private fun delimiter(channel: Channel, buffer: Any, cleanup: Boolean) {
+        val size = ByteBufHelper.readableBytes(buffer)
+        try {
+            val sent = channel.write(buffer).addListener(ChannelFutureListener.CLOSE_ON_FAILURE)
+            if (sent.isDone && !sent.isSuccess) throw IllegalStateException("Visual bundle delimiter failed", sent.cause())
+            budget.recordSent(source, size, 1, cleanup)
+        } catch (failure: Throwable) {
+            channel.close()
+            throw failure
         }
     }
 

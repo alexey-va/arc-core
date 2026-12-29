@@ -18,6 +18,7 @@ import com.github.retrooper.packetevents.util.Vector3d
 import com.github.retrooper.packetevents.util.Vector3f
 import io.github.retrooper.packetevents.util.SpigotConversionUtil
 import com.github.retrooper.packetevents.wrapper.PacketWrapper
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBundle
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDestroyEntities
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityMetadata
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityTeleport
@@ -487,6 +488,91 @@ internal class PacketDisplayAttachment internal constructor(
         }
     }
 
+    private fun observedFrame(desired: PacketDisplayFrame, old: PacketDisplayFrame?, view: PacketDisplayView?): PacketDisplayFrame? {
+        val id = desired.entityId
+        val wasSuspended = id in suspended
+        // AFK pauses cosmetics, including initial spawns. Lifecycle removals above and
+        // attachment relation changes still reconcile so paused state cannot retain links.
+        if (desired.pauseWhenNotObserved && view?.afk == true &&
+            (old == null || old.attachmentVehicleId == desired.attachmentVehicleId)) {
+            if (old != null) suspended.add(id)
+            return null
+        }
+        // Retain the client's last admitted pose. If either pose intersects the view, send the
+        // change so a moving object cannot leave a stale visible copy at its previous position.
+        if (desired.pauseWhenNotObserved && old != null &&
+            view?.let { it.behind(old, wasSuspended) && it.behind(desired, wasSuspended) } == true) {
+            suspended.add(id)
+            return null
+        }
+        return if (wasSuspended) desired.copy(metadata = desired.metadata.copy(
+            interpolationDelay = 0, interpolationDuration = 0, teleportDuration = 0))
+            else desired.sampling?.pose(desired, old) ?: desired
+    }
+
+    private fun posePackets(old: PacketDisplayFrame?, current: PacketDisplayFrame): List<PacketWrapper<*>> =
+        if (old == null) {
+            listOf(spawnPacket(current), metadataPacket(current, metadataFor(current)))
+        } else {
+            buildList {
+                val values = metadataDelta(old, current)
+                if (values.isNotEmpty()) add(metadataPacket(current, values))
+                if (positionChanged(old, current)) add(teleportPacket(current))
+            }
+        }
+
+    private enum class PoseWrite { NO_FLUSH, NEEDS_FLUSH, DEFERRED }
+
+    private fun bundle(packets: List<PacketWrapper<*>>): List<PacketWrapper<*>> = buildList(packets.size + 2) {
+        add(WrapperPlayServerBundle())
+        addAll(packets)
+        add(WrapperPlayServerBundle())
+    }
+
+    /** One admission and one vanilla bundle keep a hand and a held prop together across network
+     * reads. The client can still process immediate privacy removals before any deferred pose. */
+    private fun writePose(
+        channel: Any, parts: List<PacketDisplayFrame>, work: Pending,
+        acknowledged: MutableMap<Int, PacketDisplayFrame>,
+    ): PoseWrite {
+        // A newly detached part may still be riding its old carrier on this connection.
+        // Preserve the link until the whole new pose is admitted, even across a retry.
+        var detach: MutableMap<Int, List<Int>>? = null
+        val visible = parts.mapNotNull { part ->
+            val old = acknowledged[part.entityId]
+            val vehicle = old?.attachmentVehicleId
+            if (vehicle == null) observedFrame(part, old, work.view) else {
+                val updates = detach ?: linkedMapOf<Int, List<Int>>().also { detach = it }
+                updates[vehicle] = (updates[vehicle] ?: submittedPassengers[vehicle].orEmpty()) - part.entityId
+                part
+            }
+        }
+        val updates = visible.mapNotNull { frame ->
+            posePackets(acknowledged[frame.entityId], frame).takeIf { it.isNotEmpty() }
+        }
+        val links = detach
+        if (updates.isNotEmpty() || links != null) {
+            // On a thrown write retain all possible IDs for cleanup. A budget rejection wrote none.
+            synchronized(lock) { visible.forEach { cleanupIds.add(it.entityId) } }
+            val admitted = if (links == null) {
+                backend.tryWrite(channel, updates.singleOrNull() ?: bundle(updates.flatten()), false)
+            } else {
+                writePassengerSets(channel, links, work.nativePassengerSnapshots, cleanup = false,
+                    posePackets = updates.flatten(), detachVehicles = links.keys, grouped = true)
+            }
+            if (!admitted) {
+                synchronized(lock) { visible.forEach { cleanupIds.remove(it.entityId) } }
+                return PoseWrite.DEFERRED
+            }
+        }
+        for (frame in visible) {
+            acknowledged[frame.entityId] = frame
+            suspended.remove(frame.entityId)
+        }
+        // writePassengerSets flushes its transaction while updating the passenger baseline.
+        return if (updates.isEmpty() || links != null) PoseWrite.NO_FLUSH else PoseWrite.NEEDS_FLUSH
+    }
+
     /** Returns the coalescible remainder; a denied transaction never advances its baseline. */
     private fun process(batch: DeliveryBatch): Pending? {
         val channel = channelRef.get()
@@ -519,12 +605,11 @@ internal class PacketDisplayAttachment internal constructor(
         val invalidated = if (work.resyncVehicles.isEmpty()) emptySet()
             else work.resyncVehicles.intersect(passengerState.invalidatedVehicles())
         invalidated.forEach { vehicleId -> submittedPassengers = submittedPassengers - vehicleId }
-        if (work.liveVehicleIds != null) {
+        // A mob or Citizens carrier drops out of this owner's capture as soon as its last
+        // display detaches. Only a client reset or an observed destroy invalidates the link.
+        if (work.resetAll && work.liveVehicleIds != null) {
             val departed = submittedPassengers.keys.filter { it !in work.liveVehicleIds }
-            departed.forEach { vehicleId ->
-                passengerState.forgetVehicles(intArrayOf(vehicleId))
-                submittedPassengers = submittedPassengers - vehicleId
-            }
+            departed.forEach { vehicleId -> setSubmittedPassengers(vehicleId, emptyList()) }
         }
         val destroys = synchronized(lock) { LinkedHashSet(cleanupIds) }
         batch.previous.forEach { (id, old) ->
@@ -566,6 +651,7 @@ internal class PacketDisplayAttachment internal constructor(
                 suspended.removeAll(destroys)
             }
             handoffFrames.forEach { current ->
+                if (current.poseKey != null) return@forEach
                 val id = current.entityId
                 val old = acknowledged.getValue(id)
                 val passengerUpdates = linkedMapOf<Int, List<Int>>()
@@ -590,46 +676,36 @@ internal class PacketDisplayAttachment internal constructor(
                 acknowledged[id] = current
                 suspended.remove(id)
             }
-            // Unmounted entities progress individually. A mounted spawn also needs its
-            // passenger link: it will never get ordinary world-position updates.
-            val frames = desiredFrames.values.filterNot { it.entityId in handoffIds }
+            // Preserve the rotating admission cursor. Encountering any part claims the entire
+            // pose once, even when unrelated entities lie between its members in the ID map.
+            val frames = desiredFrames.values.filterNot { it.poseKey == null && it.entityId in handoffIds }
+            val poses = if (frames.any { it.poseKey != null }) frames.filter { it.poseKey != null }
+                .groupByTo(hashMapOf()) { checkNotNull(it.poseKey) } else null
             val start = frames.indexOfFirst { it.entityId == resumeEntityId }.coerceAtLeast(0)
             for (offset in frames.indices) {
                 val desired = frames[(start + offset) % frames.size]
                 val id = desired.entityId
+                val key = desired.poseKey
+                if (key != null) {
+                    val pose = checkNotNull(poses).remove(key) ?: continue
+                    when (writePose(channel, pose, work, acknowledged)) {
+                        PoseWrite.NO_FLUSH -> Unit
+                        PoseWrite.NEEDS_FLUSH -> wrote = true
+                        PoseWrite.DEFERRED -> {
+                            resumeEntityId = id
+                            return work.copy(resetChunks = emptySet(), resetAll = false)
+                        }
+                    }
+                    continue
+                }
                 val old = acknowledged[id]
-                val wasSuspended = id in suspended
-                // AFK pauses cosmetics, including initial spawns. Lifecycle removals above and
-                // attachment relation changes still reconcile so paused state cannot retain links.
-                if (desired.pauseWhenNotObserved && work.view?.afk == true &&
-                    (old == null || old.attachmentVehicleId == desired.attachmentVehicleId)) {
-                    if (old != null) suspended.add(id)
-                    continue
-                }
-                // Retain the client's last admitted pose. If either pose intersects the view, send the
-                // change so a moving object cannot leave a stale visible copy at its previous position.
-                if (desired.pauseWhenNotObserved && old != null &&
-                    work.view?.let { it.behind(old, wasSuspended) && it.behind(desired, wasSuspended) } == true) {
-                    suspended.add(id)
-                    continue
-                }
-                val current = if (wasSuspended) desired.copy(metadata = desired.metadata.copy(
-                    interpolationDelay = 0, interpolationDuration = 0, teleportDuration = 0))
-                    else desired.sampling?.pose(desired, old) ?: desired
+                val current = observedFrame(desired, old, work.view) ?: continue
                 if (old == null && current.attachmentVehicleId != null) {
                     if (spawnMounted(channel, current, desiredFrames, work, acknowledged)) continue
                     resumeEntityId = id
                     return work.copy(resetChunks = emptySet(), resetAll = false)
                 }
-                val packets = if (old == null) {
-                    listOf(spawnPacket(current), metadataPacket(current, metadataFor(current)))
-                } else {
-                    buildList {
-                        val values = metadataDelta(old, current)
-                        if (values.isNotEmpty()) add(metadataPacket(current, values))
-                        if (positionChanged(old, current)) add(teleportPacket(current))
-                    }
-                }
+                val packets = posePackets(old, current)
                 if (packets.isNotEmpty()) {
                     val carrierLease = current.attachmentLease
                     val registeredChild = carrierLease?.hasChild(id) == true
@@ -756,6 +832,7 @@ internal class PacketDisplayAttachment internal constructor(
         cleanup: Boolean,
         posePackets: List<PacketWrapper<*>> = emptyList(),
         detachVehicles: Set<Int> = emptySet(),
+        grouped: Boolean = false,
     ): Boolean {
         if (desired.isEmpty() && posePackets.isEmpty()) return true
         val liveDesired = desired.filterKeys { !passengerState.isDisconnected() && !passengerState.isDead(it) }
@@ -780,7 +857,7 @@ internal class PacketDisplayAttachment internal constructor(
         }
         val admitted = try {
             passengerState.duringOwnPassengerWrites(liveDesired.keys) {
-                backend.tryWrite(channel, packets, cleanup)
+                backend.tryWrite(channel, if (grouped && packets.size > 1) bundle(packets) else packets, cleanup)
             }
         } catch (failure: Throwable) {
             // A write may fail after a prefix of its buffers entered the channel.

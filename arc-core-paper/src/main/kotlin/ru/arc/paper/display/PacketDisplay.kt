@@ -26,6 +26,17 @@ internal fun Transformation.snapshotTransform() = DisplayTransform(
 )
 
 /**
+ * Up to eight unmounted displays whose moving parts must reach a client in one pose.
+ * Assign on Main via [PacketDisplay.poseGroup]. Removal releases a slot. The group has no
+ * scheduler, audience or lifecycle of its own. Only an opaque key crosses to Netty.
+ */
+class PacketDisplayPoseGroup internal constructor(internal val owner: PaperPacketDisplays) {
+    internal val members = linkedSetOf<PacketDisplay>()
+    internal val key = DisplayPoseKey()
+    internal companion object { const val MAX_PARTS = 8 }
+}
+
+/**
  * A client-only visual owned by [PaperPacketDisplays], never a Bukkit entity.
  * Read and mutate on the server thread. Mutable Bukkit/JOML inputs and outputs are
  * copied; one immutable snapshot is captured per frame and encoded asynchronously.
@@ -76,6 +87,22 @@ sealed class PacketDisplay protected constructor(
             require(value == null || value.owner === owner) { "Audience group must belong to the display owner" }
             require(value == null || !value.isClosed) { "Audience group is closed" }
             if (field !== value) { field = value; owner.visibilityChanged() }
+        }
+    /** Optional shared capture and delivery. Visibility, privacy and removal stay per display. */
+    var poseGroup: PacketDisplayPoseGroup? = null
+        set(value) {
+            owner.checkThread()
+            if (field === value) return
+            if (value != null) {
+                require(value.owner === owner) { "Pose group must belong to the display owner" }
+                check(isValid && !isAttached) { "Only live, unmounted displays can share a pose" }
+                require(value.members.size < PacketDisplayPoseGroup.MAX_PARTS) { "Pose group is full" }
+                value.members.add(this)
+            }
+            field?.members?.remove(this)
+            field = value
+            cachedFrame = null
+            owner.visibilityChanged()
         }
     var billboard: Display.Billboard = Display.Billboard.FIXED
         set(value) { if (field != value) { field = value; metadataChanged() } }
@@ -160,6 +187,7 @@ sealed class PacketDisplay protected constructor(
     }
 
     private fun attachPlayer(player: Player, worldOffset: Vector?) {
+        check(poseGroup == null) { "Leave the pose group before attaching a display" }
         check(isValid) { "A removed packet display cannot be attached" }
         if (attachedPlayerId != player.uniqueId || playerHeadWorldOffset != worldOffset ||
             attachedEntityId != null || attachedNpc != null) owner.visibilityChanged()
@@ -183,6 +211,7 @@ sealed class PacketDisplay protected constructor(
      */
     fun attachTo(carrier: LivingEntity, passengerOrigin: Vector) {
         owner.checkThread()
+        check(poseGroup == null) { "Leave the pose group before attaching a display" }
         check(isValid) { "A removed packet display cannot be attached" }
         require(passengerOrigin.x.isFinite() && passengerOrigin.y.isFinite() && passengerOrigin.z.isFinite()) {
             "Passenger origin must be finite"
@@ -205,6 +234,7 @@ sealed class PacketDisplay protected constructor(
      */
     fun attachTo(npc: PacketPlayerNpc) {
         owner.checkThread()
+        check(poseGroup == null) { "Leave the pose group before attaching a display" }
         check(isValid && npc.isValid) { "Removed displays or NPCs cannot be attached" }
         if (attachmentNpc !== npc || attachedPlayerId != null || attachedEntityId != null) owner.visibilityChanged()
         attachedPlayerId = null
@@ -269,6 +299,7 @@ sealed class PacketDisplay protected constructor(
         attachedEntity = null
         attachedNpc = null
         audienceGroup = null
+        poseGroup = null
         owner.remove(this)
         visibleTo = mutableSetOf()
         hiddenFrom = mutableSetOf()
@@ -326,6 +357,7 @@ sealed class PacketDisplay protected constructor(
             attachmentVehicleId = vehicleId,
             pauseWhenNotObserved = pauseWhenNotObserved,
             poseEpoch = poseEpoch,
+            poseKey = poseGroup?.key,
         ).also { cachedFrame = it }
     }
 

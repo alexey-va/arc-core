@@ -1,6 +1,7 @@
 package ru.arc.paper.display
 
 import com.github.retrooper.packetevents.protocol.item.ItemStack as PacketItemStack
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.shouldBe
 import io.papermc.paper.event.packet.PlayerChunkLoadEvent
@@ -31,6 +32,55 @@ import java.util.logging.LogRecord
 import java.util.logging.Level
 
 class PaperPacketDisplayBudgetTest : FreeSpec({
+    "a pose crosses capture slices as a unit without bypassing audience, membership or cleanup" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.loadPlugin<TestPaperPlugin>()
+            val world = paper.addSimpleWorld("pose-yield")
+            val player = paper.addPlayer("Viewer")
+            val scheduler = TestTaskScheduler()
+            val work = BudgetedTaskQueue(LifecycleTaskScope(scheduler), 1, Long.MAX_VALUE)
+            val cleanup = QueueCleanup()
+            val transport = BudgetTransport()
+            val displays = PaperPacketDisplays(plugin, transport, LifecycleTaskScope(TestTaskScheduler()),
+                fixedAudience(player, world.uid), work, false, cleanup)
+            val pose = displays.createPoseGroup()
+            val point = Location(world, 1.0, 64.0, 1.0)
+            fun display() = displays.spawnText(point, Component.empty())
+            val hand = display().apply { poseGroup = pose }
+            repeat(39) { display() }
+            val tool = display().apply { poseGroup = pose }
+            val blocked = display().apply { poseGroup = pose; hideFrom(player) }
+            val capture = displays.refresh()
+            for (step in 1..40) {
+                if (capture.isDone) break
+                val next = point.clone().add(step * .1, 0.0, 0.0)
+                hand.teleport(next)
+                tool.teleport(next)
+                scheduler.tick()
+            }
+            capture.isDone shouldBe true
+            capture.join()
+            val frames = transport.frames.single().filter { it.poseKey != null }
+            frames.map { it.entityId }.toSet() shouldBe setOf(hand.entityId, tool.entityId)
+            frames.first().poseKey shouldBe frames.last().poseKey
+            frames.first().x shouldBe frames.last().x
+            shouldThrow<IllegalStateException> { hand.attachTo(player) }
+            repeat(5) { display().poseGroup = pose }
+            val extra = display()
+            shouldThrow<IllegalArgumentException> { extra.poseGroup = pose }
+            extra.poseGroup shouldBe null
+            blocked.remove()
+            extra.poseGroup = pose
+            hand.poseGroup = null
+            hand.attachTo(player)
+            shouldThrow<IllegalStateException> { hand.poseGroup = pose }
+            val closing = displays.closeAsync()
+            cleanup.drain(closing)
+            work.close()
+            pose.members.size shouldBe 0
+        }
+    }
+
     "a chunk lost during the yield before a group predicate cannot spawn a stale display" {
         MockBukkitTestRuntime.open().use { paper ->
             val plugin = paper.loadPlugin<TestPaperPlugin>()

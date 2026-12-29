@@ -46,6 +46,35 @@ val cleanup = displays.closeAsync()
 // Never join/get this future on the server thread.
 ```
 
+## Moving parts that touch
+
+Use a pose group when a short gap between independent client updates would
+detach one part from another. For example, assign a grip and a tool once on
+the server thread, then animate their positions and rotations as usual.
+
+```kotlin
+val grip = displays.createPoseGroup()
+hand.poseGroup = grip
+tool.poseGroup = grip
+```
+
+A group takes up to eight live, unmounted displays belonging to the same owner.
+The server captures the group in one scheduler slice. Only visible changes go
+to the connection. When two or more members change, vanilla bundle delimiters
+let the client apply them together even if network reads split the payload.
+One admission covers both delimiters and the full update. On backpressure,
+the next attempt uses the latest pose. A lone change costs no delimiters.
+If a new member just left a carrier, the same transaction includes the
+passenger removal and preserves its prior link while waiting for admission.
+Failure of a payload still queues the closing delimiter. A failed delimiter
+write closes the affected connection because its framing is then unknown.
+
+Privacy, sent chunks, camera pauses and sampling still apply individually.
+Choose the same observation and detail policy for parts meant to move together.
+Removal always takes priority and frees the member's slot. Assign
+`poseGroup = null` before mounting or to resume independent delivery.
+The group owns no task and needs no separate close.
+
 ## Per-viewer detail
 
 Use one `PaperVisualAudience` for the whole decoration, including its particles.
@@ -228,7 +257,7 @@ snapshot; viewers that cannot see the carrier do not receive its mounted display
 
 Rate or channel pressure retains one latest desired scene, with one delayed
 event-loop retry per attachment. Entity spawn and initial metadata are admitted
-together. Large scenes progress in individual entity transactions; animation
+together. By default scenes progress one entity at a time. Animation
 updates rotate their starting entity to avoid starving later entities in one
 scene. Removal precedes replacement and bypasses rate quotas, but waits for a
 writable channel. Closing an owner replaces any deferred scene with empty state

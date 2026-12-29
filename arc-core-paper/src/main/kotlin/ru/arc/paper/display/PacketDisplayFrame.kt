@@ -26,10 +26,14 @@ internal data class PacketDisplayFrame(
     val sampling: DisplaySampling? = null,
     /** Survives coalescing a scale-zero hide with an immediate reappearance. */
     val poseEpoch: Long = 0,
+    /** Identity only. Never retain a handle or a server-thread group on the connection. */
+    val poseKey: DisplayPoseKey? = null,
 ) {
     val chunkKey: Long get() = (floor(x).toInt().shr(4).toLong() and 0xffffffffL) or
         (floor(z).toInt().shr(4).toLong() shl 32)
 }
+
+internal class DisplayPoseKey
 
 /** Only pose fields may be held. The acknowledged frame owns the clock, even after a deferred write. */
 internal data class DisplaySampling(val period: Int, val tick: Int) {
