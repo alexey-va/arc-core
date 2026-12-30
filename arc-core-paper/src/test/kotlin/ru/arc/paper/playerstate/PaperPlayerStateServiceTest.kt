@@ -7,7 +7,9 @@ import io.kotest.matchers.shouldBe
 import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.entity.Player
 import org.bukkit.inventory.ItemStack
+import org.bukkit.inventory.PlayerInventory
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -22,6 +24,78 @@ class PaperPlayerStateServiceTest : FreeSpec({
 
     beforeEach { paper = MockBukkitTestRuntime.open() }
     afterEach { paper.close() }
+
+    "unchanged empty and full inventories only need the final client sync" {
+        val player = paper.server.addPlayer("Unchanged")
+        val service = PaperPlayerStateService(primaryThread = { true }, persistPlayerData = {})
+        val inventory = player.inventory
+        val empty = service.capture(player, 1_787_730_000_000)
+        val emptySpy = InventorySpy(player)
+        service.restoreInventoryAndVerify(emptySpy, empty)
+        emptySpy.calls.shouldContainExactly("close", "sync")
+
+        repeat(36) { inventory.setItem(it, ItemStack.of(Material.STONE, it + 1)) }
+        inventory.setBoots(ItemStack.of(Material.IRON_BOOTS))
+        inventory.setLeggings(ItemStack.of(Material.IRON_LEGGINGS))
+        inventory.setChestplate(ItemStack.of(Material.IRON_CHESTPLATE))
+        inventory.setHelmet(ItemStack.of(Material.IRON_HELMET))
+        inventory.setItemInOffHand(ItemStack.of(Material.SHIELD))
+        inventory.heldItemSlot = 8
+        val full = service.capture(player, 1_787_730_000_000)
+        val fullSpy = InventorySpy(player)
+        service.restoreInventoryAndVerify(fullSpy, full)
+        fullSpy.calls.shouldContainExactly("close", "sync")
+    }
+
+    "restoration writes only changed slots and clones the restored stacks" {
+        val player = paper.server.addPlayer("Changed")
+        val inventory = player.inventory
+        val persisted = AtomicInteger()
+        val service = PaperPlayerStateService(primaryThread = { true }, persistPlayerData = { persisted.incrementAndGet() })
+        inventory.setItem(0, ItemStack.of(Material.DIAMOND, 3))
+        inventory.setItem(1, ItemStack.of(Material.GOLD_INGOT))
+        inventory.setItem(35, ItemStack.of(Material.APPLE))
+        inventory.setBoots(ItemStack.of(Material.IRON_BOOTS))
+        inventory.setHelmet(ItemStack.of(Material.IRON_HELMET))
+        inventory.setItemInOffHand(ItemStack.of(Material.TORCH, 5))
+        inventory.heldItemSlot = 4
+        player.setItemOnCursor(ItemStack.of(Material.BREAD))
+        val snapshot = service.capture(player, 1_787_730_000_000)
+
+        inventory.setItem(0, ItemStack.of(Material.DIAMOND, 2))
+        inventory.setItem(9, ItemStack.of(Material.DIRT))
+        inventory.setItem(35, ItemStack.of(Material.POTATO))
+        inventory.setBoots(null)
+        inventory.setChestplate(ItemStack.of(Material.IRON_CHESTPLATE))
+        inventory.setItemInOffHand(ItemStack.empty())
+        inventory.heldItemSlot = 0
+        player.setItemOnCursor(ItemStack.empty())
+        val spy = InventorySpy(player)
+        service.restoreInventoryAndVerify(spy, snapshot)
+        spy.calls.shouldContainExactly("close", "slot 0", "slot 9", "slot 35", "slot 36", "slot 38", "offHand", "cursor", "held", "sync")
+        (spy.writes[0] !== snapshot.storage[0]) shouldBe true
+        (spy.writes[36] !== snapshot.armor[0]) shouldBe true
+        (spy.offHand !== snapshot.offHand) shouldBe true
+        (spy.cursor !== snapshot.cursor) shouldBe true
+        spy.calls.clear()
+        service.restoreInventoryAndVerify(spy, snapshot)
+        // Closing the MockBukkit view clears its cursor. This is the only item that needs restoring again.
+        spy.calls.shouldContainExactly("close", "cursor", "sync")
+        persisted.get() shouldBe 2
+    }
+
+    "a dropped slot write fails post-restore verification before persistence" {
+        val player = paper.server.addPlayer("DroppedWrite")
+        val persisted = AtomicInteger()
+        val service = PaperPlayerStateService(primaryThread = { true }, persistPlayerData = { persisted.incrementAndGet() })
+        val snapshot = service.capture(player, 1_787_730_000_000)
+        player.inventory.setItem(9, ItemStack.of(Material.DIRT))
+        val spy = InventorySpy(player, dropSlot = 9)
+
+        val failure = shouldThrow<IllegalStateException> { service.restoreInventoryAndVerify(spy, snapshot) }
+        failure.message shouldBe "Player-state inventory verification failed: storage"
+        persisted.get() shouldBe 0
+    }
 
     "legacy persistence callback keeps its defaulted source contract" {
         val player = paper.server.addPlayer("LegacyPersistence")
@@ -220,6 +294,53 @@ class PaperPlayerStateServiceTest : FreeSpec({
     }
 }) {
     companion object {
+        private class InventorySpy(private val real: Player, dropSlot: Int? = null) : Player by real {
+            val calls = mutableListOf<String>()
+            val writes = mutableMapOf<Int, ItemStack?>()
+            var offHand: ItemStack? = null
+            var cursor: ItemStack? = null
+
+            private val observed = object : PlayerInventory by real.inventory {
+                override fun setStorageContents(items: Array<out ItemStack?>) = error("Unexpected bulk storage write")
+                override fun setArmorContents(items: Array<out ItemStack?>) = error("Unexpected bulk armor write")
+
+                override fun setItem(index: Int, item: ItemStack?) {
+                    calls += "slot $index"
+                    writes[index] = item
+                    if (index != dropSlot) real.inventory.setItem(index, item)
+                }
+
+                override fun setItemInOffHand(item: ItemStack?) {
+                    calls += "offHand"
+                    offHand = item
+                    real.inventory.setItemInOffHand(item)
+                }
+
+                override fun setHeldItemSlot(slot: Int) {
+                    calls += "held"
+                    real.inventory.heldItemSlot = slot
+                }
+            }
+
+            override fun getInventory(): PlayerInventory = observed
+
+            override fun setItemOnCursor(item: ItemStack?) {
+                calls += "cursor"
+                cursor = item
+                real.setItemOnCursor(item)
+            }
+
+            override fun closeInventory() {
+                calls += "close"
+                real.closeInventory()
+            }
+
+            override fun updateInventory() {
+                calls += "sync"
+                real.updateInventory()
+            }
+        }
+
         private object SimpleItemCodec : PaperItemStackBinaryCodec {
             override fun encodeItems(items: List<ItemStack?>): ByteArray = ByteArrayOutputStream().use { bytes ->
                 DataOutputStream(bytes).use { output ->

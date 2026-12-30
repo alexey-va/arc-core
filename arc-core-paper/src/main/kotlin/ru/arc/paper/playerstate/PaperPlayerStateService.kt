@@ -278,11 +278,24 @@ class PaperPlayerStateService(
 
     private fun applyInventory(player: Player, snapshot: PaperPlayerStateSnapshot) {
         player.closeInventory()
-        player.inventory.storageContents = snapshot.storage.map(::cloneOrNull).toTypedArray()
-        player.inventory.armorContents = snapshot.armor.map(::cloneOrNull).toTypedArray()
-        player.inventory.setItemInOffHand(snapshot.offHand?.clone() ?: ItemStack.empty())
-        player.setItemOnCursor(snapshot.cursor?.clone() ?: ItemStack.empty())
-        player.inventory.heldItemSlot = snapshot.selectedSlot
+        val inventory = player.inventory
+        // Compare after close, which may return cursor items. All three restore paths sync once before verification.
+        val view = player.openInventory
+        fun restoreSlot(index: Int, expected: ItemStack?) {
+            if (!sameItem(inventory.getItem(index), expected)) {
+                PaperPlayerLoadout.writeSlot(inventory, view, index, cloneOrNull(expected))
+            }
+        }
+        snapshot.storage.forEachIndexed(::restoreSlot)
+        // Bukkit numbers armor immediately after storage, in the same boots-to-helmet order as armorContents.
+        snapshot.armor.forEachIndexed { index, item -> restoreSlot(PaperPlayerStateSnapshot.STORAGE_SLOT_COUNT + index, item) }
+        if (!sameItem(inventory.itemInOffHand, snapshot.offHand)) {
+            inventory.setItemInOffHand(snapshot.offHand?.clone() ?: ItemStack.empty())
+        }
+        if (!sameItem(player.itemOnCursor, snapshot.cursor)) {
+            player.setItemOnCursor(snapshot.cursor?.clone() ?: ItemStack.empty())
+        }
+        if (inventory.heldItemSlot != snapshot.selectedSlot) inventory.heldItemSlot = snapshot.selectedSlot
     }
 
     private fun applyNonInventoryState(
