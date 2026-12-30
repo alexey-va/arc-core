@@ -32,6 +32,50 @@ import java.util.logging.LogRecord
 import java.util.logging.Level
 
 class PaperPacketDisplayBudgetTest : FreeSpec({
+    "a large scene in another world costs no viewer slices and remains ready after a transfer" {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.loadPlugin<TestPaperPlugin>()
+            val lobby = paper.addSimpleWorld("lobby")
+            val tables = paper.addSimpleWorld("tables")
+            val player = paper.addPlayer("Visitor")
+            var world = lobby.uid
+            val audience = object : TestPacketDisplayAudience() {
+                override fun capture() = fixedAudience(player, world).capture()
+                override fun checkThread() = Unit
+            }
+            val scheduler = TestTaskScheduler()
+            // Enough for 33 capture batches and one local batch, but not another 32 foreign batches.
+            val work = BudgetedTaskQueue(LifecycleTaskScope(scheduler), 48, Long.MAX_VALUE)
+            val cleanup = QueueCleanup()
+            val transport = BudgetTransport()
+            val displays = PaperPacketDisplays(plugin, transport, LifecycleTaskScope(TestTaskScheduler()),
+                audience, work, false, cleanup)
+            fun sweep(): List<PacketDisplayFrame> {
+                val done = displays.refresh()
+                scheduler.tick()
+                done.isDone shouldBe true
+                done.join()
+                return transport.frames.last()
+            }
+            try {
+                val sign = displays.spawnText(Location(lobby, 1.0, 64.0, 1.0), Component.empty())
+                repeat(512) { displays.spawnText(Location(tables, 1.0, 64.0, 1.0), Component.empty()) }
+                sweep().single().entityId shouldBe sign.entityId
+                world = tables.uid
+                val visible = sweep()
+                visible.size shouldBe 512
+                visible.all { it.worldId == tables.uid } shouldBe true
+                world = UUID.randomUUID()
+                sweep().isEmpty() shouldBe true
+                world = lobby.uid
+                sweep().single().entityId shouldBe sign.entityId
+            } finally {
+                cleanup.drain(displays.closeAsync())
+                work.close()
+            }
+        }
+    }
+
     "a pose crosses capture slices as a unit without bypassing audience, membership or cleanup" {
         MockBukkitTestRuntime.open().use { paper ->
             val plugin = paper.loadPlugin<TestPaperPlugin>()

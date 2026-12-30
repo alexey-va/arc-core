@@ -77,7 +77,7 @@ class PaperPacketDisplays internal constructor(
 
     private class CapturedFrames(
         val revision: Long,
-        val entries: List<Pair<PacketDisplay, PacketDisplayFrame>>,
+        val byWorld: Map<UUID, List<Pair<PacketDisplay, PacketDisplayFrame>>>,
         val reusableVisibility: Boolean,
     )
 
@@ -281,7 +281,12 @@ class PaperPacketDisplays internal constructor(
     private fun captureFrameSteps(current: Capture): Iterator<Unit> = sequence {
         staticFrames?.let { current.frames = it; return@sequence }
         val revision = sceneRevision
-        val frames = arrayListOf<Pair<PacketDisplay, PacketDisplayFrame>>()
+        // Index while capturing, inside the existing step budget. Keep every world for later
+        // arrivals on static scenes. Attached displays follow the carrier's captured world.
+        val frames = hashMapOf<UUID, MutableList<Pair<PacketDisplay, PacketDisplayFrame>>>()
+        fun add(display: PacketDisplay, frame: PacketDisplayFrame) {
+            frames.getOrPut(frame.worldId, ::arrayListOf).add(display to frame)
+        }
         var attached = false
         var grouped = false
         var frameBatchSize = 0
@@ -296,7 +301,7 @@ class PaperPacketDisplays internal constructor(
                     if (frameBatchSize + pose.members.size > CAPTURE_BATCH_SIZE) { frameBatchSize = 0; yield(Unit) }
                     for (member in pose.members) {
                         grouped = grouped || member.audienceGroup != null
-                        member.frame()?.let { frames.add(member to it) }
+                        member.frame()?.let { add(member, it) }
                         frameBatchSize++
                     }
                 } else frameBatchSize++ // Even skipped handles consume the iteration budget.
@@ -330,7 +335,7 @@ class PaperPacketDisplays internal constructor(
                     })
                 }
             }
-            display.frame(target, entityTargetId?.let(current.nativeCarriers::get))?.let { frames.add(display to it) }
+            display.frame(target, entityTargetId?.let(current.nativeCarriers::get))?.let { add(display, it) }
             if (++frameBatchSize == CAPTURE_BATCH_SIZE) { frameBatchSize = 0; yield(Unit) }
         }
         if (frameBatchSize != 0) yield(Unit)
@@ -375,7 +380,7 @@ class PaperPacketDisplays internal constructor(
             var lastChunk = 0L
             var lastChunkSent = false
             var chunkChecked = false
-            for ((display, frame) in scene.entries) {
+            for ((display, frame) in scene.byWorld[viewer.worldId].orEmpty()) {
                 val targetId = display.attachmentTargetId
                 val entityTargetId = display.attachmentEntityTargetId
                 val packetCarrier = display.attachmentNpc
